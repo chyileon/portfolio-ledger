@@ -14,6 +14,7 @@
 #   DEPLOY_BIN_PATH       远端二进制路径，默认 /root/work/api/wbapi
 #   DEPLOY_WEB_DIR        远端静态目录，默认 /var/www/chyileon.cloud-ip.cc
 #   DEPLOY_URL            验证用站点地址，默认 https://chyileon.cloud-ip.cc
+#   DEPLOY_KEEP_BACKUPS   每类备份保留最近 N 份，默认 3（0 表示不自动清理）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,6 +23,7 @@ BIN_PATH="${DEPLOY_BIN_PATH:-/root/work/api/wbapi}"
 WEB_DIR="${DEPLOY_WEB_DIR:-/var/www/chyileon.cloud-ip.cc}"
 SITE="${DEPLOY_URL:-https://chyileon.cloud-ip.cc}"
 SVC="${DEPLOY_SVC:-wbapi}"
+KEEP="${DEPLOY_KEEP_BACKUPS:-3}"
 
 DEPLOY_BACKEND=1
 DEPLOY_WEB=1
@@ -31,7 +33,7 @@ for arg in "$@"; do
     --backend) DEPLOY_WEB=0 ;;
     --web)     DEPLOY_BACKEND=0 ;;
     --no-verify) VERIFY=0 ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $arg" >&2; exit 2 ;;
   esac
 done
@@ -65,6 +67,25 @@ fi
 
 echo "[deploy] 重启 $SVC ..."
 $SSH "$HOST" "systemctl restart $SVC; sleep 1; systemctl is-active $SVC"
+
+# 清理旧备份：每类只保留最近 KEEP 份（KEEP=0 时跳过）
+if [ "$KEEP" != "0" ]; then
+  echo "[deploy] 清理旧备份（保留最近 ${KEEP} 份）..."
+  $SSH "$HOST" "set -e; KEEP=$KEEP
+    prune() {
+      pat=\"\$1\"
+      n=0
+      # 备份名形如 prefix.bak.YYYYMMDD-HHMMSS，按文件名倒序即时间倒序
+      # （不能用 ls -t：cp -p/-rp 会保留源 mtime，按修改时间排序会错乱）
+      for d in \$(ls -1d \$pat 2>/dev/null | LC_ALL=C sort -r); do
+        n=\$((n+1))
+        if [ \$n -gt \$KEEP ]; then rm -rf \"\$d\"; echo \"  删除: \$d\"; fi
+      done
+    }
+    [ \"$DEPLOY_BACKEND\" = 1 ] && prune '$BIN_PATH.bak.*'
+    [ \"$DEPLOY_WEB\" = 1 ] && prune '$WEB_DIR.bak.*'
+    true"
+fi
 
 if [ "$VERIFY" = 1 ]; then
   echo "[deploy] 验证 ..."
