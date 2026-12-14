@@ -1,0 +1,27 @@
+[Unit]
+Description=WorkBuddy Portfolio API (Go)
+Documentation=file:///root/work/api/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/work/api
+ExecStart=/root/work/api/wbapi
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wbapi
+# 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/root/work/db /root/work/api
+# 资源限制
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

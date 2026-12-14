@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>持仓管理与交易记录</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1 id="pageTitle">📊 持仓成本</h1>
+    <span class="stamp" id="stamp"></span>
+    <span class="spacer"></span>
+    <button class="btn" id="tokenBtn">设置 Token</button>
+    <button class="btn" id="refreshBtn">刷新</button>
+  </header>
+
+  <div class="viewtabs" id="viewtabs">
+    <div class="viewtab active" data-v="cost" id="tabCost">持仓成本</div>
+    <div class="viewtab hidden" data-v="detail" id="tabStock">股票详情</div>
+  </div>
+
+  <div class="tokenbar" id="tokenbar">
+    <label>API Token</label>
+    <input type="password" id="tokenInput" placeholder="粘贴 Bearer token（仅存本机浏览器）">
+    <button class="btn btn-primary" id="tokenSave">保存</button>
+    <button class="btn" id="tokenCancel">取消</button>
+  </div>
+
+  <div class="err hidden" id="err"></div>
+
+  <!-- ============ 视图一：持仓成本 ============ -->
+  <div id="viewCost">
+    <div class="loading" id="costLoading">正在加载持仓数据…</div>
+    <div id="costContent" class="hidden">
+      <div class="cards" id="costCards"></div>
+      <div class="tabs" id="costTabs">
+        <div class="tab active" data-view="merged">合并账户</div>
+        <div class="tab" data-view="account">分账户</div>
+        <span class="spacer"></span>
+        <input class="search" id="costSearch" placeholder="搜索代码 / 名称">
+      </div>
+      <div id="costAcctTabs" class="tabs hidden"></div>
+      <div id="costTables"></div>
+    </div>
+  </div>
+
+  <!-- ============ 视图二：单只股票详情 ============ -->
+  <div id="viewDetail" class="hidden">
+    <div class="dhead">
+      <button class="btn" id="backBtn">← 返回持仓</button>
+      <div class="dtitle">
+        <span class="dname" id="dName">—</span>
+        <span class="dcode" id="dCode"></span>
+        <span id="dAcctTags"></span>
+      </div>
+      <span class="spacer"></span>
+      <span class="stamp" id="dStamp"></span>
+    </div>
+
+    <div class="loading" id="dLoading">正在加载…</div>
+    <div id="dContent" class="hidden">
+      <div class="cards dense" id="dCards"></div>
+
+      <div id="dTaxBox"></div>
+
+      <div class="subttl">分账户持仓</div>
+      <div class="panel">
+        <div class="scrollx"><table id="dHoldTable"></table></div>
+      </div>
+
+      <div class="subttl">交易流水</div>
+      <div class="filters">
+        <div class="fg"><label>账户</label>
+          <select id="dAcct"><option value="">全部账户</option></select></div>
+        <div class="fg"><label>类型</label>
+          <select id="dOp"><option value="">全部类型</option></select></div>
+        <div class="fg"><label>起</label><input type="date" id="dStart"></div>
+        <div class="fg"><label>止</label><input type="date" id="dEnd"></div>
+        <button class="btn ml-auto" id="dReset">重置</button>
+      </div>
+      <div class="panel">
+        <div class="scrollx"><table id="dTrades"></table></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot" id="footCost">
+    数据源：投资账本（TZZB）· 账本成本为摊薄成本；含息成本＝账本成本＋每股利息<br>
+    <b>计息口径</b>：东北与东北融视为同一账户（东北系）合并计息，假设每只票均为融资买入，卖出与派息回款优先偿还该票欠款；税率统一 3.5%，按 360 天单利；账户间划转不计息<br>
+    <b>融资负债</b>：账户级口径，直接取 TZZB 推送的账户负债总额，不逐票分摊<br>
+    「卖出无税」＝该股卖出时无需补缴红利税的股数（未分红 ＋ 已满1年）<br>
+    涨红跌绿（A股惯例）· 仅供个人持仓查阅，不构成投资建议
+  </div>
+  <div class="foot hidden" id="footDetail">
+    数据源：投资账本（TZZB）· 仅该标的的已成交流水（不含港股通与已清仓标的）· 买卖金额为成交金额，不含费用<br>
+    东北与东北融为同一资金池，合并显示为「东北系」· 账户间划转记录已剔除<br>
+    含息成本＝账本成本＋该标的累计融资利息（统一 3.5%，按 360 天单利）· 「每股均价」＝成交金额 ÷ 数量<br>
+    <b>红利税</b>：持股满1年免税、1个月~1年10%、1个月内20%；按日期对齐，免税起始日为「买入满1年的次日」<br>
+    仅供个人持仓查阅，不构成投资建议
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

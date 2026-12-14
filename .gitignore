@@ -1,0 +1,40 @@
+# 敏感文件：绝不入库
+token
+*.token
+.env
+*.key
+*.crt
+*.cer
+*.pem
+*.p12
+
+# 数据库（含真实持仓，体积大且敏感）
+*.db
+*.db-shm
+*.db-wal
+*.db.bak*
+
+# 编译产物
+wbapi
+wbapi.new
+wbbench
+*.test
+*.out
+/bin/
+/dist/
+
+# 编辑器/系统
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 本地开发数据
+data/
+runtime/
