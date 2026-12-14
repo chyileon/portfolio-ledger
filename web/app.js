@@ -624,23 +624,44 @@ function currentLots(){
   return all;
 }
 
-function renderCalc(){
-  const box = $('dCalcBox');
-  if(!box) return;
-  // 防御：RAW 尚未就绪或不属于当前标的时不渲染，避免用到上一只票的数据
-  if(!CURSTOCK || !RAW || !RAW.length){ box.innerHTML=''; return; }
+// 计算器上下文（renderCalc 时写入，供结果区局部刷新复用）
+let CALC_CTX = null; // {defPrice, totalQty, costWithIntTotal}
+
+// 从当前持仓推导计算器上下文；持仓为 0 时返回 {totalQty:0}，无数据返回 null
+function calcContext(){
+  if(!CURSTOCK || !RAW || !RAW.length) return null;
   const rows = stockHoldings(CURSTOCK.code);
   const s = stockSummary(rows);
   const totalQty = Math.round(s.qty||0);
-  const costWithIntTotal = (s.cost||0) + (s.interest||0); // 含息成本总额
-  if(totalQty<=0){
-    box.innerHTML = '<div class="panel"><div class="panel-green-note">该标的已清仓，无持仓可计算。</div></div>';
-    return;
-  }
-  const defPrice = defaultSellPrice(s.cost_with_int);
-  const price = CALC_PRICE>0 ? CALC_PRICE : defPrice;
-  const qty = CALC_QTY>0 ? Math.min(CALC_QTY,totalQty) : totalQty;
+  if(totalQty<=0) return {totalQty:0};
+  return {
+    defPrice: defaultSellPrice(s.cost_with_int),
+    totalQty,
+    costWithIntTotal: (s.cost||0) + (s.interest||0), // 含息成本总额
+  };
+}
 
+// 解析当前生效的卖出价/数量
+function calcCurrent(){
+  if(!CALC_CTX) return null;
+  const price = CALC_PRICE>0 ? CALC_PRICE : CALC_CTX.defPrice;
+  const qty = CALC_QTY>0 ? Math.min(CALC_QTY, CALC_CTX.totalQty) : CALC_CTX.totalQty;
+  return {price, qty};
+}
+
+// 只渲染结果区（输入过程中调用，避免整块重绘导致输入框失焦）
+function renderCalcResult(){
+  const box = $('dCalcBox');
+  if(!box || !CALC_CTX) return;
+  const el = box.querySelector('.calc-result');
+  if(!el) return;
+  const cur = calcCurrent();
+  if(!cur) return;
+  el.innerHTML = calcResultHTML(cur.price, cur.qty);
+}
+
+function calcResultHTML(price, qty){
+  const {totalQty, costWithIntTotal} = CALC_CTX;
   const amount = price*qty;
   const fee = calcSellFees(amount);
   const netProceeds = amount - fee.total;
@@ -653,11 +674,42 @@ function renderCalc(){
   const profit = netProceeds - sellCost - dt.tax;
   const profitRate = sellCost>0 ? profit/sellCost : 0;
 
-  const stepBtn = (id,d)=>`<button class="step" data-step="${id}" data-d="${d}">${d>0?'+':'−'}</button>`;
   const taxRows = dt.detail.length
     ? dt.detail.map(x=>`<tr><td class="l">${esc(x.buy_date)}</td><td>${fmtQty(x.qty)}</td>
         <td>${fmt(x.dps)}</td><td>${x.rate}%</td><td class="down">${fmt(x.tax)}</td></tr>`).join('')
     : '';
+
+  return `
+    <div class="cr-row"><span>卖出金额</span><b>¥${fmt(amount)}</b></div>
+    <div class="cr-row fee"><span>卖出费用</span><b class="down">−¥${fmt(fee.total)}</b></div>
+    <div class="fee-detail">
+      佣金 ¥${fmt(fee.comm)} · 印花税 ¥${fmt(fee.stamp)} · 过户费 ¥${fmt(fee.transfer)}
+    </div>
+    <div class="cr-row"><span>净回款</span><b>¥${fmt(netProceeds)}</b></div>
+    <div class="cr-row"><span>含息成本（按卖出比例）</span><b>−¥${fmt(sellCost)}</b></div>
+    <div class="cr-row ${dt.tax>0?'fee':''}"><span>红利税</span><b class="${dt.tax>0?'down':''}">${!taxReady?'<span class="sub fs12">税数据加载中…</span>':(dt.tax>0?'−¥'+fmt(dt.tax):'¥0.00')}</b></div>
+    ${taxRows?`<div class="scrollx tax-mini"><table><thead><tr><th class="l">买入批次</th><th>股数</th><th>每股股息</th><th>税率</th><th>税额</th></tr></thead><tbody>${taxRows}</tbody></table></div>`:''}
+    <div class="cr-row total"><span>预计盈利</span><b class="${cls(profit)}">${profit>0?'+':''}¥${fmt(profit)}</b></div>
+    <div class="cr-row"><span>盈利率（对含息成本）</span><b class="${cls(profitRate)}">${pct(profitRate)}</b></div>`;
+}
+
+function renderCalc(){
+  const box = $('dCalcBox');
+  if(!box) return;
+  // 防御：RAW 尚未就绪或不属于当前标的时不渲染，避免用到上一只票的数据
+  const ctx = calcContext();
+  if(!ctx){ CALC_CTX=null; box.innerHTML=''; return; }
+  if(ctx.totalQty<=0){
+    CALC_CTX = null;
+    box.innerHTML = '<div class="panel"><div class="panel-green-note">该标的已清仓，无持仓可计算。</div></div>';
+    return;
+  }
+  CALC_CTX = ctx;
+  const totalQty = ctx.totalQty;
+  const {price, qty} = calcCurrent();
+  const pv = price.toFixed(2);
+
+  const stepBtn = (id,d)=>`<button class="step" data-step="${id}" data-d="${d}">${d>0?'+':'−'}</button>`;
 
   box.innerHTML = `
   <div class="panel calc-panel">
@@ -665,12 +717,12 @@ function renderCalc(){
     <div class="calc-body">
       <div class="calc-inputs">
         <div class="calc-row">
-          <label>卖出价</label>
-          <div class="stepper">${stepBtn('price',-1)}<span class="sv" id="calcPrice">${fmt(price)}</span>${stepBtn('price',1)}</div>
+          <label for="calcPriceInput">卖出价</label>
+          <div class="stepper">${stepBtn('price',-1)}<input class="si" id="calcPriceInput" type="text" inputmode="decimal" autocomplete="off" value="${pv}">${stepBtn('price',1)}</div>
         </div>
         <div class="calc-row">
-          <label>卖出数量</label>
-          <div class="stepper">${stepBtn('qty',-100)}<span class="sv" id="calcQty">${fmtQty(qty)}</span>${stepBtn('qty',100)}</div>
+          <label for="calcQtyInput">卖出数量</label>
+          <div class="stepper">${stepBtn('qty',-100)}<input class="si" id="calcQtyInput" type="text" inputmode="numeric" autocomplete="off" value="${qty}">${stepBtn('qty',100)}</div>
           <span class="sub fs12">共 ${fmtQty(totalQty)} 股</span>
         </div>
         <div class="calc-quick">
@@ -678,50 +730,84 @@ function renderCalc(){
           <button class="btn btn-sm" data-qtyp="half">一半</button>
           <button class="btn btn-sm" data-qtyp="reset">重置</button>
         </div>
+        <div class="sub fs12">可直接输入价格与数量，支持键盘编辑</div>
       </div>
 
-      <div class="calc-result">
-        <div class="cr-row"><span>卖出金额</span><b>¥${fmt(amount)}</b></div>
-        <div class="cr-row fee"><span>卖出费用</span><b class="down">−¥${fmt(fee.total)}</b></div>
-        <div class="fee-detail">
-          佣金 ¥${fmt(fee.comm)} · 印花税 ¥${fmt(fee.stamp)} · 过户费 ¥${fmt(fee.transfer)}
-        </div>
-        <div class="cr-row"><span>净回款</span><b>¥${fmt(netProceeds)}</b></div>
-        <div class="cr-row"><span>含息成本（按卖出比例）</span><b>−¥${fmt(sellCost)}</b></div>
-        <div class="cr-row ${dt.tax>0?'fee':''}"><span>红利税</span><b class="${dt.tax>0?'down':''}">${!taxReady?'<span class="sub fs12">税数据加载中…</span>':(dt.tax>0?'−¥'+fmt(dt.tax):'¥0.00')}</b></div>
-        ${taxRows?`<div class="scrollx tax-mini"><table><thead><tr><th class="l">买入批次</th><th>股数</th><th>每股股息</th><th>税率</th><th>税额</th></tr></thead><tbody>${taxRows}</tbody></table></div>`:''}
-        <div class="cr-row total"><span>预计盈利</span><b class="${cls(profit)}">${profit>0?'+':''}¥${fmt(profit)}</b></div>
-        <div class="cr-row"><span>盈利率（对含息成本）</span><b class="${cls(profitRate)}">${pct(profitRate)}</b></div>
-      </div>
+      <div class="calc-result"></div>
     </div>
   </div>`;
-  bindCalc(defPrice, totalQty, price, qty);
+  renderCalcResult();
+  bindCalc();
 }
 
-function bindCalc(defPrice, totalQty, price, qty){
+function bindCalc(){
   const box = $('dCalcBox');
-  const apply = (p,q)=>{
-    CALC_PRICE = p; CALC_QTY = q;
-    renderCalc();
+  if(!box || !CALC_CTX) return;
+  const pin = $('calcPriceInput'), qin = $('calcQtyInput');
+
+  // 输入框数值写回视图（仅更新另一侧，不重绘自身）
+  const syncInputs = ()=>{
+    const cur = calcCurrent();
+    if(!cur) return;
+    if(pin && document.activeElement!==pin) pin.value = cur.price.toFixed(2);
+    if(qin && document.activeElement!==qin) qin.value = String(cur.qty);
   };
+  const commit = ()=>{ syncInputs(); renderCalcResult(); };
+
+  // 价格输入：允许中途输入 "12." 这类中间态
+  if(pin){
+    pin.addEventListener('input', ()=>{
+      const v = parseFloat(pin.value.replace(/[^\d.]/g,''));
+      if(isFinite(v) && v>0){ CALC_PRICE = v; renderCalcResult(); }
+    });
+    pin.addEventListener('blur', ()=>{
+      let v = parseFloat(pin.value.replace(/[^\d.]/g,''));
+      if(!isFinite(v) || v<=0) v = CALC_CTX.defPrice;
+      v = Math.round(v*100)/100;
+      CALC_PRICE = v;
+      pin.value = v.toFixed(2);
+      renderCalcResult();
+    });
+    pin.addEventListener('keydown', e=>{ if(e.key==='Enter'){ pin.blur(); } });
+  }
+
+  // 数量输入：整数，1 ≤ qty ≤ 持仓
+  if(qin){
+    qin.addEventListener('input', ()=>{
+      const v = parseInt(qin.value.replace(/[^\d]/g,''),10);
+      if(isFinite(v) && v>0){ CALC_QTY = Math.min(v, CALC_CTX.totalQty); renderCalcResult(); }
+    });
+    qin.addEventListener('blur', ()=>{
+      let v = parseInt(qin.value.replace(/[^\d]/g,''),10);
+      if(!isFinite(v) || v<=0) v = CALC_CTX.totalQty;
+      v = Math.max(1, Math.min(CALC_CTX.totalQty, Math.round(v)));
+      CALC_QTY = v;
+      qin.value = String(v);
+      renderCalcResult();
+    });
+    qin.addEventListener('keydown', e=>{ if(e.key==='Enter'){ qin.blur(); } });
+  }
+
   box.querySelectorAll('.step').forEach(b=>{
     b.onclick = ()=>{
       const d = Number(b.dataset.d);
+      const cur = calcCurrent();
       if(b.dataset.step==='price'){
-        const np = Math.max(0.01, +(price + d).toFixed(2)); // 价格按 1 元步进
-        apply(np, qty);
+        CALC_PRICE = Math.max(0.01, Math.round((cur.price + d)*100)/100); // 价格按 1 元步进
       }else{
-        const nq = Math.max(1, Math.min(totalQty, qty + d));
-        apply(price>0?price:defPrice, nq);
+        CALC_QTY = Math.max(1, Math.min(CALC_CTX.totalQty, cur.qty + d));
       }
+      commit();
     };
   });
+
   box.querySelectorAll('[data-qtyp]').forEach(b=>{
     b.onclick = ()=>{
       const t = b.dataset.qtyp;
-      if(t==='all') apply(price, totalQty);
-      else if(t==='half') apply(price, Math.max(1, Math.floor(totalQty/2)));
-      else { CALC_PRICE=0; CALC_QTY=0; renderCalc(); }
+      if(t==='all') CALC_QTY = CALC_CTX.totalQty;
+      else if(t==='half') CALC_QTY = Math.max(1, Math.floor(CALC_CTX.totalQty/2));
+      else { CALC_PRICE = 0; CALC_QTY = 0; }
+      commit();
     };
   });
 }
@@ -1060,7 +1146,15 @@ async function silentRefresh(){
     renderCost();
     if(CUR === 'detail' && CURSTOCK){
       renderDHold(stockHoldings(CURSTOCK.code));
-      renderCalc(); // 持仓价变，计算器同步更新
+      // 持仓价变，计算器同步更新：只在上下文变化时局部刷新，避免打断用户输入
+      const old = CALC_CTX;
+      const ctx = calcContext();
+      if(!old || !ctx || old.totalQty!==ctx.totalQty || old.defPrice!==ctx.defPrice){
+        renderCalc();
+      }else{
+        CALC_CTX = ctx;
+        renderCalcResult();
+      }
     }
   }catch(e){ /* 静默失败，不打扰用户 */ }
 }
