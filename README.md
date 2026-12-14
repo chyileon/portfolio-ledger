@@ -27,6 +27,7 @@ api/           Go 源码（main / interest / taxlot / realtime）+ devserver 本
 web/           前端静态页（app.html + app.css + app.js，严格 CSP 无内联）
 db/schema.sql  本地空库初始化脚本（从生产库导出的完整表结构）
 scripts/dev.sh 本地一键启动（后端 + devserver）
+scripts/deploy.sh 一键部署到生产（编译 + 备份 + 上传 + 重启 + 验证）
 deploy/        nginx 配置、systemd 单元、云电脑客户端一键脚本
 docs/          连接用法说明
 tools/analysis 利息/红利税算法核对与回溯脚本（只读分析）
@@ -93,11 +94,29 @@ WB_LISTEN_ADDR=127.0.0.1:8808 \
 
 ## 部署（生产）
 
-生产机为单机部署，见 `deploy/`：
+生产机为单机部署，**服务器上不装 Go 工具链**（本地开发、服务器只跑编译好的二进制）。
+
+### 一键部署
+
+```bash
+./scripts/deploy.sh              # 后端 + 前端
+./scripts/deploy.sh --backend    # 只发后端
+./scripts/deploy.sh --web        # 只发前端
+./scripts/deploy.sh --no-verify  # 跳过验证
+```
+
+脚本会：交叉编译 linux/amd64（CGO 关闭，静态链接）→ 备份远端二进制与静态目录 → 上传 → 重启 `wbapi` → 验证 health/页面/stats/401。备份带时间戳，回滚即还原对应的 `.bak.<ts>` 并重启。
+
+可用环境变量覆盖目标：`DEPLOY_HOST`、`DEPLOY_BIN_PATH`、`DEPLOY_WEB_DIR`、`DEPLOY_URL`、`DEPLOY_SVC`。
+
+### 手工部署的文件对应关系
 
 - `nginx-wbapi.conf` → `/etc/nginx/conf.d/wbapi.conf`
 - `wbapi.service` → `/etc/systemd/system/wbapi.service`
-- 静态页 `web/*` → nginx root（生产为 `/var/www/chyileon.cloud-ip.cc/`）
+- 静态页 `web/*` → `/var/www/chyileon.cloud-ip.cc/`
+- 编译后的二进制 → `/root/work/api/wbapi`
+
+服务器上运行期必需文件：`/root/work/api/{wbapi,token,q.sh}`、`/root/work/db/portfolio.db`、`/var/www/chyileon.cloud-ip.cc/*`、`/etc/nginx/ssl/chyileon.cloud-ip.cc/*`。除此之外的源码、旧二进制备份、Go 工具链均已清理。
 
 证书由 acme.sh（TLS-ALPN-01）签发并部署到 `/etc/nginx/ssl/chyileon.cloud-ip.cc/`，续期钩子会短暂停 nginx 并 reload。详见 `docs/`。
 
