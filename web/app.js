@@ -36,6 +36,21 @@ function handleAuth(e){
 }
 
 // ================= 视图切换 =================
+// URL 路由：持仓列表 = / ，个股详情 = /?code=600519
+// 用 history.pushState 记录，刷新与前进/后退都能还原视图。
+
+// 当前 URL 对应的股票代码（空=持仓列表）
+function urlCode(){
+  return new URLSearchParams(location.search).get('code') || '';
+}
+
+// 更新地址栏（不触发页面重载）；code 为空则回到持仓列表地址
+function syncURL(code, replace){
+  const url = code ? ('?code=' + encodeURIComponent(code)) : location.pathname;
+  if(replace) history.replaceState({code: code||''}, '', url);
+  else history.pushState({code: code||''}, '', url);
+}
+
 function setView(v){
   CUR = v;
   $('viewCost').style.display   = v==='cost'   ? 'block' : 'none';
@@ -885,9 +900,13 @@ function sellHint(t, st){
   return '';
 }
 
-async function openStock(code, name){
+async function openStock(code, name, fromPop){
   CURSTOCK = {code, name};
   CALC_QTY = 0; CALC_PRICE = 0;  // 切换标的时重置计算器
+  // 地址栏同步：fromPop=true 时是前进/后退触发，不再写历史
+  if(!fromPop && code){
+    if(code !== urlCode()) syncURL(code, false);
+  }
   $('tabStock').style.display = 'block';
   setView('detail');
   $('dName').textContent = name || '—';
@@ -939,12 +958,35 @@ $('refreshBtn').onclick=()=>{
   else if(CURSTOCK) openStock(CURSTOCK.code, CURSTOCK.name);
 };
 
-// 返回持仓列表
-$('backBtn').onclick=()=>{ setView('cost'); };
+// 返回持仓列表（同时把地址栏还原成不带 code 的地址）
+$('backBtn').onclick=()=>{
+  if(urlCode()) syncURL('', false);
+  setView('cost');
+};
 
 // 顶部标签：只有打开过个股详情才会出现「股票详情」标签
-$('tabCost').onclick=()=>setView('cost');
-$('tabStock').onclick=()=>{ if(CURSTOCK) setView('detail'); };
+$('tabCost').onclick=()=>{
+  if(urlCode()) syncURL('', false);
+  setView('cost');
+};
+$('tabStock').onclick=()=>{
+  if(CURSTOCK){
+    if(urlCode()!==CURSTOCK.code) syncURL(CURSTOCK.code, false);
+    setView('detail');
+  }
+};
+
+// 浏览器前进/后退：按地址栏的 code 还原视图（不新增历史记录）
+window.addEventListener('popstate', ()=>{
+  const code = urlCode();
+  if(code){
+    const h = RAW.find(x=>x.code===code);
+    const name = h ? h.name : (CURSTOCK && CURSTOCK.code===code ? CURSTOCK.name : code);
+    openStock(code, name, true);
+  }else{
+    setView('cost');
+  }
+});
 
 // 成本视图
 document.querySelectorAll('#costTabs .tab').forEach(t=>t.onclick=()=>{
@@ -1004,13 +1046,16 @@ document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) silentR
 // ================= 启动 =================
 (async function main(){
   if(!getToken()){ needToken(); return; }
-  // 支持 ?code=600519 直接打开某只股票详情
-  const q = new URLSearchParams(location.search);
-  const code = q.get('code');
+  // 支持 ?code=600519 直接打开某只股票详情（可刷新、可分享链接）
+  const code = urlCode();
   await loadCost();
   startAutoRefresh();
   if(code && DONE.cost){
     const h = RAW.find(x=>x.code===code);
-    if(h) openStock(code, h.name);
+    // 首次进入用 replaceState，避免在历史里多压一条相同记录
+    openStock(code, h ? h.name : code, true);
+    history.replaceState({code}, '', '?code=' + encodeURIComponent(code));
+  }else{
+    history.replaceState({code:''}, '', location.pathname);
   }
 })();
