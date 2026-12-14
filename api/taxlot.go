@@ -15,7 +15,9 @@ package main
 
 import (
 	"database/sql"
+	"regexp"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -50,11 +52,12 @@ type TaxLot struct {
 	IsHalf     bool    `json:"is_half"`
 
 	// 分红相关（关键：没分过红就没有红利税，持有再短也不用补税）
-	DivCount   int    `json:"div_count"`    // 该批次经历过的分红次数（按派息日去重）
-	LastDivDay string `json:"last_div_day"` // 最近一次经历的分红日
-	HasDiv     bool   `json:"has_div"`      // 是否经历过分红
-	TaxOnSell  bool   `json:"tax_on_sell"`  // 该批次卖出时是否需要补税 = HasDiv && !IsFree
-	TaxRate    int    `json:"tax_rate"`     // 卖出补税率 0/10/20
+	DivCount    int     `json:"div_count"`     // 该批次经历过的分红次数（按派息日去重）
+	LastDivDay  string  `json:"last_div_day"`  // 最近一次经历的分红日
+	HasDiv      bool    `json:"has_div"`       // 是否经历过分红
+	TaxOnSell   bool    `json:"tax_on_sell"`   // 该批次卖出时是否需要补税 = HasDiv && !IsFree
+	TaxRate     int     `json:"tax_rate"`      // 卖出补税率 0/10/20
+	DivPerShare float64 `json:"div_per_share"` // 该批次经历的累计每股股息（税前，用于估算红利税金额）
 }
 
 // TaxWindow 下一次「批次进入免税」的窗口
@@ -172,10 +175,29 @@ type taxTrade struct {
 	amt float64
 }
 
+// divPerShareRe 从派息备注中解析「每10股股息 280.2423 元」这类描述，得到"每10股"的金额。
+var divPerShareRe = regexp.MustCompile(`每\s*(\d+)\s*股[^0-9]*([0-9]+(?:\.[0-9]+)?)`)
+
+// parseDivPerShare 返回每股股息（税前）。解析失败返回 0。
+func parseDivPerShare(remark string, money float64, heldQty int64) float64 {
+	if m := divPerShareRe.FindStringSubmatch(remark); m != nil {
+		base, err1 := strconv.ParseFloat(m[1], 64)
+		amt, err2 := strconv.ParseFloat(m[2], 64)
+		if err1 == nil && err2 == nil && base > 0 && amt > 0 {
+			return amt / base
+		}
+	}
+	// 兜底：用派息总额 / 当时在场股数
+	if money > 0 && heldQty > 0 {
+		return money / float64(heldQty)
+	}
+	return 0
+}
+
 // computeTaxLots 按 (账户组, 代码) FIFO 还原当前持仓批次，并算免税窗口
 func computeTaxLots() ([]TaxStock, error) {
 	rows, err := db.Query(`SELECT trade_date,COALESCE(code,''),COALESCE(name,''),
-		account_name,account_id,op,qty,money,fee_total
+		account_name,account_id,op,qty,money,fee_total,COALESCE(remark,'')
 		FROM trade_records
 		WHERE LENGTH(COALESCE(code,''))=6
 		ORDER BY trade_date ASC, id ASC`)
@@ -193,10 +215,10 @@ func computeTaxLots() ([]TaxStock, error) {
 	divList := map[string][]string{}
 
 	for rows.Next() {
-		var d, code, name, acct, acctID, op string
+		var d, code, name, acct, acctID, op, remark string
 		var qty int64
 		var money, fee float64
-		if err := rows.Scan(&d, &code, &name, &acct, &acctID, &op, &qty, &money, &fee); err != nil {
+		if err := rows.Scan(&d, &code, &name, &acct, &acctID, &op, &qty, &money, &fee, &remark); err != nil {
 			return nil, err
 		}
 		g := acctGroup(acctID, acct)
@@ -238,6 +260,14 @@ func computeTaxLots() ([]TaxStock, error) {
 		case "派息":
 			// 派息时点所有在场批次都经历了这次分红 —— 这正是「卖出补税」的应税来源。
 			// 同一账户组内同一天可能有多条派息记录（不同账户分别推），按日去重。
+			// 先统计该账户组当前在场总股数，作为解析失败时的兜底分母。
+			var heldQty int64
+			for _, b := range lots[k] {
+				if b.Qty > 0 {
+					heldQty += b.Qty
+				}
+			}
+			dps := parseDivPerShare(remark, money, heldQty)
 			for _, b := range lots[k] {
 				if b.Qty <= 0 {
 					continue
@@ -248,6 +278,7 @@ func computeTaxLots() ([]TaxStock, error) {
 				b.DivCount++
 				b.LastDivDay = d
 				b.HasDiv = true
+				b.DivPerShare += dps // 累加该批次经历的每股股息（税前）
 			}
 			// 记录该标的的整体分红日期（去重）
 			if _, seen := divDays[code][d]; !seen {

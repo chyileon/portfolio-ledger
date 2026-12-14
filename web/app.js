@@ -544,6 +544,166 @@ function renderDTrades(){
   $('dTrades').innerHTML = head+'<tbody>'+body+'</tbody>'+foot;
 }
 
+// ================= 卖出盈亏计算器 =================
+// 口径：
+//   卖出金额   = 卖出价 × 数量
+//   卖出费用   = 佣金（万0.641，最低5元）+ 印花税（0.05%，仅卖出）+ 过户费（0.001%）
+//   净回款     = 卖出金额 − 卖出费用
+//   含息成本   = ∑(每批买入金额+费) + 该股累计利息
+//   红利税     = ∑ 各批次(卖出股数 × 每股累计股息 × 税率)  —— 仅"有分红且未满1年"的批次
+//   盈利       = 净回款 − 含息成本 − 红利税
+const SELL_FEE = {
+  commissionRate: 0.0000641, // 佣金费率（实测万0.641）
+  commissionMin: 5,          // 佣金最低 5 元
+  stampRate: 0.0005,         // 印花税 0.05%（仅卖出方）
+  transferRate: 0.00001,     // 过户费 0.001%
+};
+
+let CALC_QTY = 0;   // 用户调整后的卖出数量（0 表示用默认=全部持仓）
+let CALC_PRICE = 0; // 用户调整后的卖出价（0 表示用默认）
+
+// 默认卖出价：大于等于含息成本价的最小整数价位（用户 2026-12-14 明确）
+function defaultSellPrice(costWithInt){
+  if(!(costWithInt>0)) return 0;
+  return Math.ceil(costWithInt);
+}
+
+function calcSellFees(amount){
+  const comm = Math.max(amount*SELL_FEE.commissionRate, SELL_FEE.commissionMin);
+  const stamp = amount*SELL_FEE.stampRate;
+  const transfer = amount*SELL_FEE.transferRate;
+  return {comm, stamp, transfer, total: comm+stamp+transfer};
+}
+
+// 计算指定数量下应缴红利税（FIFO：按买入先后消耗批次）
+function calcDividendTax(lots, sellQty){
+  if(!lots || !lots.length) return {tax:0, detail:[]};
+  let need = sellQty, tax = 0;
+  const detail = [];
+  for(const l of lots){
+    if(need<=0) break;
+    if(!(l.qty>0)) continue;
+    const take = Math.min(need, l.qty);
+    need -= take;
+    if(l.has_div && !l.is_free && l.div_per_share>0 && l.tax_rate>0){
+      const t = take * l.div_per_share * (l.tax_rate/100);
+      tax += t;
+      detail.push({buy_date:l.buy_date, qty:take, dps:l.div_per_share, rate:l.tax_rate, tax:t});
+    }
+  }
+  return {tax, detail};
+}
+
+function currentLots(){
+  if(!TAX || !TAX.stocks || !CURSTOCK) return [];
+  // 合并所有账户组的批次（按买入日升序，保证 FIFO）
+  const all = [];
+  for(const st of TAX.stocks){
+    if(st.code!==CURSTOCK.code) continue;
+    for(const l of (st.lots||[])) all.push(l);
+  }
+  all.sort((a,b)=> (a.buy_date<b.buy_date?-1:(a.buy_date>b.buy_date?1:0)));
+  return all;
+}
+
+function renderCalc(){
+  const box = $('dCalcBox');
+  if(!box) return;
+  const rows = stockHoldings(CURSTOCK.code);
+  const s = stockSummary(rows);
+  const totalQty = Math.round(s.qty||0);
+  const costWithIntTotal = (s.cost||0) + (s.interest||0); // 含息成本总额
+  if(totalQty<=0){
+    box.innerHTML = '<div class="panel"><div class="panel-green-note">该标的已清仓，无持仓可计算。</div></div>';
+    return;
+  }
+  const defPrice = defaultSellPrice(s.cost_with_int);
+  const price = CALC_PRICE>0 ? CALC_PRICE : defPrice;
+  const qty = CALC_QTY>0 ? Math.min(CALC_QTY,totalQty) : totalQty;
+
+  const amount = price*qty;
+  const fee = calcSellFees(amount);
+  const netProceeds = amount - fee.total;
+
+  // 按实际卖出比例分摊含息成本
+  const sellCost = costWithIntTotal * (qty/totalQty);
+  const dt = calcDividendTax(currentLots(), qty);
+  const profit = netProceeds - sellCost - dt.tax;
+  const profitRate = sellCost>0 ? profit/sellCost : 0;
+
+  const stepBtn = (id,d)=>`<button class="step" data-step="${id}" data-d="${d}">${d>0?'+':'−'}</button>`;
+  const taxRows = dt.detail.length
+    ? dt.detail.map(x=>`<tr><td class="l">${esc(x.buy_date)}</td><td>${fmtQty(x.qty)}</td>
+        <td>${fmt(x.dps)}</td><td>${x.rate}%</td><td class="down">${fmt(x.tax)}</td></tr>`).join('')
+    : '';
+
+  box.innerHTML = `
+  <div class="panel calc-panel">
+    <h2>卖出盈亏计算器 <span class="sub fs12 fw400">默认价＝不小于含息成本价的最小整数</span></h2>
+    <div class="calc-body">
+      <div class="calc-inputs">
+        <div class="calc-row">
+          <label>卖出价</label>
+          <div class="stepper">${stepBtn('price',-1)}<span class="sv" id="calcPrice">${fmt(price)}</span>${stepBtn('price',1)}</div>
+        </div>
+        <div class="calc-row">
+          <label>卖出数量</label>
+          <div class="stepper">${stepBtn('qty',-100)}<span class="sv" id="calcQty">${fmtQty(qty)}</span>${stepBtn('qty',100)}</div>
+          <span class="sub fs12">共 ${fmtQty(totalQty)} 股</span>
+        </div>
+        <div class="calc-quick">
+          <button class="btn btn-sm" data-qtyp="all">全部</button>
+          <button class="btn btn-sm" data-qtyp="half">一半</button>
+          <button class="btn btn-sm" data-qtyp="reset">重置</button>
+        </div>
+      </div>
+
+      <div class="calc-result">
+        <div class="cr-row"><span>卖出金额</span><b>¥${fmt(amount)}</b></div>
+        <div class="cr-row fee"><span>卖出费用</span><b class="down">−¥${fmt(fee.total)}</b></div>
+        <div class="fee-detail">
+          佣金 ¥${fmt(fee.comm)} · 印花税 ¥${fmt(fee.stamp)} · 过户费 ¥${fmt(fee.transfer)}
+        </div>
+        <div class="cr-row"><span>净回款</span><b>¥${fmt(netProceeds)}</b></div>
+        <div class="cr-row"><span>含息成本（按卖出比例）</span><b>−¥${fmt(sellCost)}</b></div>
+        <div class="cr-row ${dt.tax>0?'fee':''}"><span>红利税</span><b class="${dt.tax>0?'down':''}">${dt.tax>0?'−¥'+fmt(dt.tax):'¥0.00'}</b></div>
+        ${taxRows?`<div class="scrollx tax-mini"><table><thead><tr><th class="l">买入批次</th><th>股数</th><th>每股股息</th><th>税率</th><th>税额</th></tr></thead><tbody>${taxRows}</tbody></table></div>`:''}
+        <div class="cr-row total"><span>预计盈利</span><b class="${cls(profit)}">${profit>0?'+':''}¥${fmt(profit)}</b></div>
+        <div class="cr-row"><span>盈利率（对含息成本）</span><b class="${cls(profitRate)}">${pct(profitRate)}</b></div>
+      </div>
+    </div>
+  </div>`;
+  bindCalc(defPrice, totalQty, price, qty);
+}
+
+function bindCalc(defPrice, totalQty, price, qty){
+  const box = $('dCalcBox');
+  const apply = (p,q)=>{
+    CALC_PRICE = p; CALC_QTY = q;
+    renderCalc();
+  };
+  box.querySelectorAll('.step').forEach(b=>{
+    b.onclick = ()=>{
+      const d = Number(b.dataset.d);
+      if(b.dataset.step==='price'){
+        const np = Math.max(0.01, +(price + d).toFixed(2)); // 价格按 1 元步进
+        apply(np, qty);
+      }else{
+        const nq = Math.max(1, Math.min(totalQty, qty + d));
+        apply(price>0?price:defPrice, nq);
+      }
+    };
+  });
+  box.querySelectorAll('[data-qtyp]').forEach(b=>{
+    b.onclick = ()=>{
+      const t = b.dataset.qtyp;
+      if(t==='all') apply(price, totalQty);
+      else if(t==='half') apply(price, Math.max(1, Math.floor(totalQty/2)));
+      else { CALC_PRICE=0; CALC_QTY=0; renderCalc(); }
+    };
+  });
+}
+
 function renderDetail(){
   if(!CURSTOCK) return;
   const rows = stockHoldings(CURSTOCK.code);
@@ -557,6 +717,7 @@ function renderDetail(){
 
   renderDCards(rows);
   renderTaxBox(TAX);
+  renderCalc();
   renderDHold(rows);
   renderDTrades();
 
@@ -726,6 +887,7 @@ function sellHint(t, st){
 
 async function openStock(code, name){
   CURSTOCK = {code, name};
+  CALC_QTY = 0; CALC_PRICE = 0;  // 切换标的时重置计算器
   $('tabStock').style.display = 'block';
   setView('detail');
   $('dName').textContent = name || '—';
