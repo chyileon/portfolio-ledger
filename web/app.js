@@ -612,10 +612,13 @@ function calcDividendTax(lots, sellQty){
 function currentLots(){
   if(!TAX || !TAX.stocks || !CURSTOCK) return [];
   // 合并所有账户组的批次（按买入日升序，保证 FIFO）
+  // 严格只取与当前标的一致的数据，防止拿到其它票的残留批次
   const all = [];
   for(const st of TAX.stocks){
     if(st.code!==CURSTOCK.code) continue;
-    for(const l of (st.lots||[])) all.push(l);
+    for(const l of (st.lots||[])){
+      if(l && l.qty>0) all.push(l);
+    }
   }
   all.sort((a,b)=> (a.buy_date<b.buy_date?-1:(a.buy_date>b.buy_date?1:0)));
   return all;
@@ -624,6 +627,8 @@ function currentLots(){
 function renderCalc(){
   const box = $('dCalcBox');
   if(!box) return;
+  // 防御：RAW 尚未就绪或不属于当前标的时不渲染，避免用到上一只票的数据
+  if(!CURSTOCK || !RAW || !RAW.length){ box.innerHTML=''; return; }
   const rows = stockHoldings(CURSTOCK.code);
   const s = stockSummary(rows);
   const totalQty = Math.round(s.qty||0);
@@ -642,7 +647,9 @@ function renderCalc(){
 
   // 按实际卖出比例分摊含息成本
   const sellCost = costWithIntTotal * (qty/totalQty);
-  const dt = calcDividendTax(currentLots(), qty);
+  // 税数据是否已就绪：TAX 必须存在且包含当前标的，否则红利税不可信
+  const taxReady = !!(TAX && TAX.stocks && TAX.stocks.some(x=>x.code===CURSTOCK.code));
+  const dt = taxReady ? calcDividendTax(currentLots(), qty) : {tax:0, detail:[]};
   const profit = netProceeds - sellCost - dt.tax;
   const profitRate = sellCost>0 ? profit/sellCost : 0;
 
@@ -681,7 +688,7 @@ function renderCalc(){
         </div>
         <div class="cr-row"><span>净回款</span><b>¥${fmt(netProceeds)}</b></div>
         <div class="cr-row"><span>含息成本（按卖出比例）</span><b>−¥${fmt(sellCost)}</b></div>
-        <div class="cr-row ${dt.tax>0?'fee':''}"><span>红利税</span><b class="${dt.tax>0?'down':''}">${dt.tax>0?'−¥'+fmt(dt.tax):'¥0.00'}</b></div>
+        <div class="cr-row ${dt.tax>0?'fee':''}"><span>红利税</span><b class="${dt.tax>0?'down':''}">${!taxReady?'<span class="sub fs12">税数据加载中…</span>':(dt.tax>0?'−¥'+fmt(dt.tax):'¥0.00')}</b></div>
         ${taxRows?`<div class="scrollx tax-mini"><table><thead><tr><th class="l">买入批次</th><th>股数</th><th>每股股息</th><th>税率</th><th>税额</th></tr></thead><tbody>${taxRows}</tbody></table></div>`:''}
         <div class="cr-row total"><span>预计盈利</span><b class="${cls(profit)}">${profit>0?'+':''}¥${fmt(profit)}</b></div>
         <div class="cr-row"><span>盈利率（对含息成本）</span><b class="${cls(profitRate)}">${pct(profitRate)}</b></div>
@@ -779,9 +786,18 @@ function lotTag(l){
   return `<span class="taxfull">卖出补20%</span>`;
 }
 
-async function loadTaxAll(){
-  if(TAX_ALL) return TAX_ALL;
-  try{ TAX_ALL = await fetchJSON(API_TAX); }catch(e){ TAX_ALL = null; }
+// loadTaxAll 全部标的税数据（成本页汇总用）。
+// 加时间戳做 30 秒缓存，避免盘中持仓变化后一直用旧数据。
+let TAX_ALL_AT = 0;
+async function loadTaxAll(force){
+  const fresh = TAX_ALL && (Date.now() - TAX_ALL_AT < 30000);
+  if(fresh && !force) return TAX_ALL;
+  try{
+    TAX_ALL = await fetchJSON(API_TAX);
+    TAX_ALL_AT = Date.now();
+  }catch(e){
+    if(!TAX_ALL) TAX_ALL = null;
+  }
   return TAX_ALL;
 }
 
@@ -900,9 +916,15 @@ function sellHint(t, st){
   return '';
 }
 
+// 详情页请求序号：每次 openStock 递增，响应回来时若已不是最新请求就丢弃，
+// 避免快速切换标的时，先发出但后返回的响应覆盖当前股票的数据。
+let DETAIL_REQ = 0;
+
 async function openStock(code, name, fromPop){
   CURSTOCK = {code, name};
   CALC_QTY = 0; CALC_PRICE = 0;  // 切换标的时重置计算器
+  TAX = null;                     // 清掉上一只票的税批次，防止计算器读到旧数据
+  const myReq = ++DETAIL_REQ;
   // 地址栏同步：fromPop=true 时是前进/后退触发，不再写历史
   if(!fromPop && code){
     if(code !== urlCode()) syncURL(code, false);
@@ -921,6 +943,8 @@ async function openStock(code, name, fromPop){
   try{
     const url = API_TRADES + '?code=' + encodeURIComponent(code) + '&limit=2000';
     const [d, tx] = await Promise.all([fetchJSON(url), loadTaxFor(code)]);
+    // 过期响应：期间已切到别的标的，直接丢弃
+    if(myReq !== DETAIL_REQ) return;
     DTRADES = d.trades || [];
     TAX = tx;
     DONE.detail = true;
@@ -931,6 +955,7 @@ async function openStock(code, name, fromPop){
     $('dContent').style.display='block';
     renderDetail();
   }catch(e){
+    if(myReq !== DETAIL_REQ) return;
     $('dLoading').style.display='none';
     if(!handleAuth(e)) showErr('流水加载失败：'+e.message);
   }
@@ -1033,7 +1058,10 @@ async function silentRefresh(){
     COST_STAMP = buildStamp(d);
     $('stamp').textContent = COST_STAMP;
     renderCost();
-    if(CUR === 'detail' && CURSTOCK) renderDHold(stockHoldings(CURSTOCK.code));
+    if(CUR === 'detail' && CURSTOCK){
+      renderDHold(stockHoldings(CURSTOCK.code));
+      renderCalc(); // 持仓价变，计算器同步更新
+    }
   }catch(e){ /* 静默失败，不打扰用户 */ }
 }
 
