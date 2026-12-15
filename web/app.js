@@ -574,7 +574,8 @@ const SELL_FEE = {
   transferRate: 0.00001,     // 过户费 0.001%
 };
 
-let CALC_QTY = 0;   // 用户调整后的卖出数量（0 表示用默认=全部持仓）
+let CALC_QTY = 0;   // 用户调整后的卖出数量（0 表示用默认=100 股，不足 100 时取持仓数）
+const CALC_QTY_DEFAULT = 100; // 卖出数量默认值（用户 2026-12-15 指定）
 let CALC_PRICE = 0; // 用户调整后的卖出价（0 表示用默认）
 
 // 取「当前价」在页面上实际显示的小数位数（与 .card 里的实时股价同一口径）
@@ -620,6 +621,47 @@ function calcDividendTax(lots, sellQty){
   return {tax, detail};
 }
 
+// 免红利税的最大可卖数量：按 FIFO 顺序，只有「已满 1 年」的批次卖出不补税。
+// 从最早的批次开始累加，直到遇到第一个仍需补税的批次为止。
+function freeTaxQty(lots){
+  if(!lots || !lots.length) return 0;
+  let q = 0;
+  for(const l of lots){
+    if(!(l.qty>0)) continue;
+    // 该批次卖出是否产生红利税
+    const taxed = l.has_div && !l.is_free && l.div_per_share>0 && l.tax_rate>0;
+    if(taxed) break; // FIFO：遇到要交税的批次，后面的都排它之后，同样要交
+    q += l.qty;
+  }
+  return q;
+}
+
+// 计算某组价格/数量下的盈亏（供求解最小盈利价复用，逻辑与 calcResultHTML 一致）
+function calcProfitAt(price, qty){
+  const {totalQty, costWithIntTotal} = CALC_CTX;
+  const amount = price*qty;
+  const fee = calcSellFees(amount);
+  const netProceeds = amount - fee.total;
+  const sellCost = costWithIntTotal * (qty/totalQty);
+  const taxReady = !!(TAX && TAX.stocks && TAX.stocks.some(x=>x.code===CURSTOCK.code));
+  const dt = taxReady ? calcDividendTax(currentLots(), qty) : {tax:0};
+  return netProceeds - sellCost - dt.tax;
+}
+
+// 求「预计盈利为正」的最小合法价位：从默认价起按最小价位向上试，
+// 盈利对价格单调递增，故首次转正即为答案；上限 10000 个价位防止死循环。
+function minProfitPrice(qty){
+  if(!CALC_CTX || !(qty>0)) return 0;
+  const unit = Math.pow(10, -CALC_CTX.dec);
+  let ticks = Math.max(1, Math.round(CALC_CTX.defPrice/unit));
+  for(let i=0; i<10000; i++){
+    const p = +(ticks*unit).toFixed(CALC_CTX.dec);
+    if(calcProfitAt(p, qty) > 0) return p;
+    ticks++;
+  }
+  return 0;
+}
+
 function currentLots(){
   if(!TAX || !TAX.stocks || !CURSTOCK) return [];
   // 合并所有账户组的批次（按买入日升序，保证 FIFO）
@@ -659,7 +701,9 @@ function calcContext(){
 function calcCurrent(){
   if(!CALC_CTX) return null;
   const price = CALC_PRICE>0 ? CALC_PRICE : CALC_CTX.defPrice;
-  const qty = CALC_QTY>0 ? Math.min(CALC_QTY, CALC_CTX.totalQty) : CALC_CTX.totalQty;
+  const qty = CALC_QTY>0
+    ? Math.min(CALC_QTY, CALC_CTX.totalQty)
+    : Math.min(CALC_QTY_DEFAULT, CALC_CTX.totalQty);
   return {price, qty};
 }
 
@@ -734,6 +778,7 @@ function renderCalc(){
         <div class="calc-row">
           <label for="calcPriceInput">卖出价</label>
           <div class="stepper">${stepBtn('price',-1)}<input class="si" id="calcPriceInput" type="text" inputmode="decimal" autocomplete="off" value="${pv}">${stepBtn('price',1)}</div>
+          <button class="btn btn-sm" data-ptyp="minprofit" title="预计盈利为正的最小价位">最小盈利价</button>
         </div>
         <div class="calc-row">
           <label for="calcQtyInput">卖出数量</label>
@@ -741,10 +786,13 @@ function renderCalc(){
           <span class="sub fs12">共 ${fmtQty(totalQty)} 股</span>
         </div>
         <div class="calc-quick">
+          <button class="btn btn-sm" data-qtyp="hundred">100股</button>
           <button class="btn btn-sm" data-qtyp="all">全部</button>
           <button class="btn btn-sm" data-qtyp="half">一半</button>
+          <button class="btn btn-sm" data-qtyp="freetax" title="按 FIFO 顺序只卖已满 1 年、不产生红利税的批次">免红利税</button>
           <button class="btn btn-sm" data-qtyp="reset">重置</button>
         </div>
+        <div class="sub fs12 calc-tip"></div>
         <div class="sub fs12">可直接输入价格与数量；两侧按钮按最小价位 ${Math.pow(10,-dec).toFixed(dec)} 元微调</div>
       </div>
 
@@ -796,7 +844,7 @@ function bindCalc(){
     });
     qin.addEventListener('blur', ()=>{
       let v = parseInt(qin.value.replace(/[^\d]/g,''),10);
-      if(!isFinite(v) || v<=0) v = CALC_CTX.totalQty;
+      if(!isFinite(v) || v<=0) v = Math.min(CALC_QTY_DEFAULT, CALC_CTX.totalQty);
       v = Math.max(1, Math.min(CALC_CTX.totalQty, Math.round(v)));
       CALC_QTY = v;
       qin.value = String(v);
@@ -821,11 +869,37 @@ function bindCalc(){
     };
   });
 
+  // 最小盈利价：按当前数量求解，盈利对价格单调递增，二分/逐档推进结果一致
+  box.querySelectorAll('[data-ptyp]').forEach(b=>{
+    b.onclick = ()=>{
+      if(b.dataset.ptyp!=='minprofit') return;
+      const cur = calcCurrent();
+      if(!cur) return;
+      const p = minProfitPrice(cur.qty);
+      if(p>0){ CALC_PRICE = p; commit(); }
+    };
+  });
+
   box.querySelectorAll('[data-qtyp]').forEach(b=>{
     b.onclick = ()=>{
       const t = b.dataset.qtyp;
-      if(t==='all') CALC_QTY = CALC_CTX.totalQty;
+      if(t==='hundred') CALC_QTY = Math.min(CALC_QTY_DEFAULT, CALC_CTX.totalQty);
+      else if(t==='all') CALC_QTY = CALC_CTX.totalQty;
       else if(t==='half') CALC_QTY = Math.max(1, Math.floor(CALC_CTX.totalQty/2));
+      else if(t==='freetax'){
+        // 免税批次数量；若全仓都要交税则为 0，退化为不动并提示
+        const fq = Math.min(freeTaxQty(currentLots()), CALC_CTX.totalQty);
+        if(fq>0) CALC_QTY = fq;
+        else {
+          const tip = box.querySelector('.calc-tip');
+          if(tip){
+            tip.textContent = '当前无可免税批次：该标的持仓均未满 1 年，卖出都要补红利税';
+            tip.classList.add('warn');
+            setTimeout(()=>{ tip.textContent=''; tip.classList.remove('warn'); }, 3200);
+          }
+          return;
+        }
+      }
       else { CALC_PRICE = 0; CALC_QTY = 0; }
       commit();
     };
