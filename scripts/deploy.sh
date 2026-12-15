@@ -15,6 +15,7 @@
 #   DEPLOY_WEB_DIR        远端静态目录，默认 /var/www/chyileon.cloud-ip.cc
 #   DEPLOY_URL            验证用站点地址，默认 https://chyileon.cloud-ip.cc
 #   DEPLOY_KEEP_BACKUPS   每类备份保留最近 N 份，默认 3（0 表示不自动清理）
+#   DEPLOY_NGINX_CONF     远端 nginx 站点配置，默认 /etc/nginx/conf.d/wbapi.conf
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,6 +24,7 @@ BIN_PATH="${DEPLOY_BIN_PATH:-/root/work/api/wbapi}"
 WEB_DIR="${DEPLOY_WEB_DIR:-/var/www/chyileon.cloud-ip.cc}"
 SITE="${DEPLOY_URL:-https://chyileon.cloud-ip.cc}"
 SVC="${DEPLOY_SVC:-wbapi}"
+NGINX_CONF="${DEPLOY_NGINX_CONF:-/etc/nginx/conf.d/wbapi.conf}"
 KEEP="${DEPLOY_KEEP_BACKUPS:-3}"
 
 DEPLOY_BACKEND=1
@@ -63,6 +65,18 @@ if [ "$DEPLOY_WEB" = 1 ]; then
     [ -f "$ROOT/web/$f" ] || { echo "缺少 web/$f" >&2; exit 1; }
     scp -q -o BatchMode=yes "$ROOT/web/$f" "$HOST:$WEB_DIR/$f"
   done
+  # nginx 配置同步：只有内容变化才 reload，避免每次发版都动 nginx
+  if [ -f "$ROOT/deploy/nginx-wbapi.conf" ]; then
+    echo "[deploy] 同步 nginx 配置 ..."
+    scp -q -o BatchMode=yes "$ROOT/deploy/nginx-wbapi.conf" "$HOST:/tmp/nginx-wbapi.conf.new"
+    CHANGED=$($SSH "$HOST" "if cmp -s /tmp/nginx-wbapi.conf.new '$NGINX_CONF'; then echo no; else echo yes; fi")
+    if [ "$CHANGED" = "yes" ]; then
+      $SSH "$HOST" "set -e; cp -p '$NGINX_CONF' '$NGINX_CONF.bak.$TS'; cp /tmp/nginx-wbapi.conf.new '$NGINX_CONF'; nginx -t && nginx -s reload"
+      echo "  nginx 已更新并 reload（备份: $NGINX_CONF.bak.$TS）"
+    else
+      echo "  nginx 配置未变化，跳过"
+    fi
+  fi
 fi
 
 echo "[deploy] 重启 $SVC ..."
