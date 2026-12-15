@@ -38,3 +38,6 @@ __pycache__/
 # 本地开发数据
 data/
 runtime/
+
+# 工具运行时目录
+.omo/
