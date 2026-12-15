@@ -185,6 +185,9 @@ tr.dhold.on .pick{opacity:1;color:var(--brand);font-weight:600}
 .calc-quick{display:flex;gap:8px;flex-wrap:wrap}
 .btn-sm{padding:5px 12px;font-size:12px}
 .calc-tip{min-height:16px;line-height:16px}
+.calc-row .di{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;
+  font-family:inherit;color:var(--ink);background:var(--card);outline:none}
+.calc-row .di:focus{border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-bg)}
 .calc-tip.warn{color:#b26a00}
 .calc-result{border-left:1px solid var(--line);padding-left:20px;display:flex;flex-direction:column;gap:7px}
 @media(max-width:820px){.calc-result{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:14px}}

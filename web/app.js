@@ -526,6 +526,7 @@ const SELL_FEE = {
 };
 
 let CALC_QTY = 0;   // 用户调整后的卖出数量（0 表示用默认=100 股，不足 100 时取持仓数）
+let CALC_DATE = ''; // 卖出日期（空表示今天）；影响红利税档位
 const CALC_QTY_DEFAULT = 100; // 卖出数量默认值（用户 2026-12-15 指定）
 let CALC_PRICE = 0; // 用户调整后的卖出价（0 表示用默认）
 
@@ -553,20 +554,88 @@ function calcSellFees(amount){
   return {comm, stamp, transfer, total: comm+stamp+transfer};
 }
 
+// ===== 卖出日期与红利税档位 =====
+// 规则（与后端 taxlot.go 一致）：
+//   免税起始日 = 买入日满 1 年的「次日」
+//   10% 档起点 = 买入日满 1 个月的「次日」
+//   派息日在买入日之前的批次不参与该次分红，卖出不补税
+const TRADE_DATE_DEFAULT = 'today';
+
+// 本地时区的 YYYY-MM-DD
+function todayStr(){
+  const d = new Date();
+  const p = n => String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+}
+
+// 当前选中的卖出日期（空表示今天）
+function calcSellDate(){
+  const v = CALC_DATE && CALC_DATE!==TRADE_DATE_DEFAULT ? CALC_DATE : todayStr();
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : todayStr();
+}
+
+// 日期 b 是否不早于日期 a（同日算不早于）
+function dateGE(b, a){ return b >= a; }
+
+// 按卖出日期推算某批次的红利税率与档位
+function lotTaxAt(l, sellDate){
+  if(!l.has_div || !(l.div_per_share>0)) return {rate:0, free:false, half:false};
+  if(!l.free_date) return {rate:l.tax_rate||0, free:!!l.is_free, half:!!l.is_half};
+  // 免税起始日
+  if(dateGE(sellDate, l.free_date)) return {rate:0, free:true, half:false};
+  // 10% 档起点：由买入日推 1 个月后的次日
+  const half = halfDateOf(l.buy_date);
+  if(half && dateGE(sellDate, half)) return {rate:10, free:false, half:true};
+  return {rate:20, free:false, half:false};
+}
+
+// 由买入日推「满1个月的次日」；解析失败返回空串
+function halfDateOf(buyDate){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(buyDate||'');
+  if(!m) return '';
+  let y = +m[1], mo = +m[2] + 1, d = +m[3]; // 满 1 个月
+  if(mo > 12){ y += 1; mo -= 12; }
+  // 落在次月无此日（如 1/31 → 2/31）时，退回该月最后一天
+  const lastDay = new Date(y, mo, 0).getDate();
+  if(d > lastDay) d = lastDay;
+  const dt = new Date(y, mo-1, d);
+  dt.setDate(dt.getDate() + 1); // 次日
+  const p = n => String(n).padStart(2,'0');
+  return dt.getFullYear()+'-'+p(dt.getMonth()+1)+'-'+p(dt.getDate());
+}
+
+// 指定日期实际持有的股数（只算该日之前已买入的批次）
+function qtyHeldAt(lots, sellDate){
+  if(!lots || !lots.length) return 0;
+  const sd = sellDate || calcSellDate();
+  let q = 0;
+  for(const l of lots){
+    if(!(l.qty>0)) continue;
+    if(l.buy_date && l.buy_date > sd) continue;
+    q += l.qty;
+  }
+  return q;
+}
+
 // 计算指定数量下应缴红利税（FIFO：按买入先后消耗批次）
-function calcDividendTax(lots, sellQty){
+// sellDate 指定按哪一天卖出；不传则用当前选中日期
+function calcDividendTax(lots, sellQty, sellDate){
   if(!lots || !lots.length) return {tax:0, detail:[]};
+  const sd = sellDate || calcSellDate();
   let need = sellQty, tax = 0;
   const detail = [];
   for(const l of lots){
     if(need<=0) break;
     if(!(l.qty>0)) continue;
+    // 卖出日尚未买入的批次不参与：该日它还不存在
+    if(l.buy_date && l.buy_date > sd) continue;
     const take = Math.min(need, l.qty);
     need -= take;
-    if(l.has_div && !l.is_free && l.div_per_share>0 && l.tax_rate>0){
-      const t = take * l.div_per_share * (l.tax_rate/100);
-      tax += t;
-      detail.push({buy_date:l.buy_date, qty:take, dps:l.div_per_share, rate:l.tax_rate, tax:t});
+    const t = lotTaxAt(l, sd);
+    if(t.rate>0){
+      const amt = take * l.div_per_share * (t.rate/100);
+      tax += amt;
+      detail.push({buy_date:l.buy_date, qty:take, dps:l.div_per_share, rate:t.rate, tax:amt});
     }
   }
   return {tax, detail};
@@ -574,13 +643,16 @@ function calcDividendTax(lots, sellQty){
 
 // 免红利税的最大可卖数量：按 FIFO 顺序，只有「已满 1 年」的批次卖出不补税。
 // 从最早的批次开始累加，直到遇到第一个仍需补税的批次为止。
-function freeTaxQty(lots){
+function freeTaxQty(lots, sellDate){
   if(!lots || !lots.length) return 0;
+  const sd = sellDate || calcSellDate();
   let q = 0;
   for(const l of lots){
     if(!(l.qty>0)) continue;
-    // 该批次卖出是否产生红利税
-    const taxed = l.has_div && !l.is_free && l.div_per_share>0 && l.tax_rate>0;
+    // 卖出日尚未买入的批次不参与
+    if(l.buy_date && l.buy_date > sd) continue;
+    // 该批次在卖出日是否产生红利税
+    const taxed = lotTaxAt(l, sd).rate > 0;
     if(taxed) break; // FIFO：遇到要交税的批次，后面的都排它之后，同样要交
     q += l.qty;
   }
@@ -595,7 +667,7 @@ function calcProfitAt(price, qty){
   const netProceeds = amount - fee.total;
   const sellCost = costWithIntTotal * (qty/totalQty);
   const taxReady = !!(TAX && TAX.stocks && TAX.stocks.some(x=>x.code===CURSTOCK.code));
-  const dt = taxReady ? calcDividendTax(currentLots(), qty) : {tax:0};
+  const dt = taxReady ? calcDividendTax(currentLots(), qty, calcSellDate()) : {tax:0};
   return netProceeds - sellCost - dt.tax;
 }
 
@@ -652,10 +724,19 @@ function calcContext(){
 function calcCurrent(){
   if(!CALC_CTX) return null;
   const price = CALC_PRICE>0 ? CALC_PRICE : CALC_CTX.defPrice;
+  // 上限取「卖出日实际持有数」：查历史日期时不能超过当时持仓
+  const cap = sellQtyCap();
   const qty = CALC_QTY>0
-    ? Math.min(CALC_QTY, CALC_CTX.totalQty)
-    : Math.min(CALC_QTY_DEFAULT, CALC_CTX.totalQty);
+    ? Math.min(CALC_QTY, cap)
+    : Math.min(CALC_QTY_DEFAULT, cap);
   return {price, qty};
+}
+
+// 当前卖出日期下的最大可卖数量（该日已买入的股数；税数据未就绪时退回总持仓）
+function sellQtyCap(){
+  if(!CALC_CTX) return 0;
+  const held = qtyHeldAt(currentLots(), calcSellDate());
+  return held>0 ? Math.min(held, CALC_CTX.totalQty) : CALC_CTX.totalQty;
 }
 
 // 只渲染结果区（输入过程中调用，避免整块重绘导致输入框失焦）
@@ -679,7 +760,7 @@ function calcResultHTML(price, qty){
   const sellCost = costWithIntTotal * (qty/totalQty);
   // 税数据是否已就绪：TAX 必须存在且包含当前标的，否则红利税不可信
   const taxReady = !!(TAX && TAX.stocks && TAX.stocks.some(x=>x.code===CURSTOCK.code));
-  const dt = taxReady ? calcDividendTax(currentLots(), qty) : {tax:0, detail:[]};
+  const dt = taxReady ? calcDividendTax(currentLots(), qty, calcSellDate()) : {tax:0, detail:[]};
   const profit = netProceeds - sellCost - dt.tax;
   const profitRate = sellCost>0 ? profit/sellCost : 0;
 
@@ -718,6 +799,8 @@ function renderCalc(){
   const dec = ctx.dec;
   const {price, qty} = calcCurrent();
   const pv = price.toFixed(dec);
+  const sd = calcSellDate();
+  const capQty = sellQtyCap(); // 该卖出日实际持有
 
   const stepBtn = (id,d)=>`<button class="step" data-step="${id}" data-d="${d}">${d>0?'+':'−'}</button>`;
 
@@ -726,6 +809,15 @@ function renderCalc(){
     <h2>卖出盈亏计算器 <span class="sub fs12 fw400">默认价＝不小于含息成本价的最小价位（${dec} 位小数）</span></h2>
     <div class="calc-body">
       <div class="calc-inputs">
+        <div class="calc-group">
+          <div class="calc-row">
+            <label for="calcDateInput">卖出日期</label>
+            <input class="di" id="calcDateInput" type="date" value="${sd}" max="2099-12-31">
+            <button class="btn btn-sm" data-dtyp="today" title="恢复为今天">今天</button>
+            <span class="sub fs12" id="calcDateHint"></span>
+          </div>
+        </div>
+
         <div class="calc-group">
           <div class="calc-row">
             <label for="calcPriceInput">卖出价</label>
@@ -741,7 +833,7 @@ function renderCalc(){
           <div class="calc-row">
             <label for="calcQtyInput">卖出数量</label>
             <div class="stepper">${stepBtn('qty',-100)}<input class="si" id="calcQtyInput" type="text" inputmode="numeric" autocomplete="off" value="${qty}">${stepBtn('qty',100)}</div>
-            <span class="sub fs12">共 ${fmtQty(totalQty)} 股</span>
+            <span class="sub fs12">共 ${fmtQty(capQty)} 股</span>
           </div>
           <div class="calc-quick">
             <button class="btn btn-sm" data-qtyp="hundred">100股</button>
@@ -799,12 +891,12 @@ function bindCalc(){
   if(qin){
     qin.addEventListener('input', ()=>{
       const v = parseInt(qin.value.replace(/[^\d]/g,''),10);
-      if(isFinite(v) && v>0){ CALC_QTY = Math.min(v, CALC_CTX.totalQty); renderCalcResult(); }
+      if(isFinite(v) && v>0){ CALC_QTY = Math.min(v, sellQtyCap()); renderCalcResult(); }
     });
     qin.addEventListener('blur', ()=>{
       let v = parseInt(qin.value.replace(/[^\d]/g,''),10);
-      if(!isFinite(v) || v<=0) v = Math.min(CALC_QTY_DEFAULT, CALC_CTX.totalQty);
-      v = Math.max(1, Math.min(CALC_CTX.totalQty, Math.round(v)));
+      if(!isFinite(v) || v<=0) v = Math.min(CALC_QTY_DEFAULT, sellQtyCap());
+      v = Math.max(1, Math.min(sellQtyCap(), Math.round(v)));
       CALC_QTY = v;
       qin.value = String(v);
       renderCalcResult();
@@ -822,13 +914,60 @@ function bindCalc(){
         const ticks = Math.round(cur.price/unit) + d;
         CALC_PRICE = Math.max(unit, +(ticks*unit).toFixed(dec));
       }else{
-        CALC_QTY = Math.max(1, Math.min(CALC_CTX.totalQty, cur.qty + d));
+        CALC_QTY = Math.max(1, Math.min(sellQtyCap(), cur.qty + d));
       }
       commit();
     };
   });
 
   // 最小盈利价：按当前数量求解，盈利对价格单调递增，二分/逐档推进结果一致
+  // 卖出日期：改变后重算红税档位与结果
+  const din = $('calcDateInput');
+  if(din){
+    din.addEventListener('change', ()=>{
+      CALC_DATE = din.value || '';
+      // 上限随日期变化，且「共 X 股」需更新，整块重绘（输入框会重建，故只在 change 时）
+      renderCalc();
+    });
+  }
+  box.querySelectorAll('[data-dtyp]').forEach(b=>{
+    b.onclick = ()=>{
+      CALC_DATE = '';
+      renderCalc();
+    };
+  });
+  const renderDateHint = ()=>{
+    const el = $('calcDateHint');
+    if(!el) return;
+    const sd = calcSellDate();
+    // 该日尚无持仓：明确告知，避免误以为在算真实场景
+    const heldByLots = qtyHeldAt(currentLots(), sd);
+    if(heldByLots === 0 && currentLots().length){
+      el.textContent = '该日尚无持仓（所有批次都在此日之后买入）';
+      el.classList.add('warn');
+      return;
+    }
+    el.classList.remove('warn');
+    if(sd === todayStr()){ el.textContent = ''; return; }
+    // 显示该卖出日下各档批次占比
+    const lots = currentLots();
+    if(!lots.length){ el.textContent = ''; return; }
+    let free=0, half=0, full=0;
+    for(const l of lots){
+      if(l.buy_date && l.buy_date > sd) continue; // 该日尚未买入
+      const t = lotTaxAt(l, sd);
+      if(t.rate===0) free += l.qty;
+      else if(t.rate===10) half += l.qty;
+      else full += l.qty;
+    }
+    const parts=[];
+    if(free) parts.push(`免税 ${fmtQty(free)}`);
+    if(half) parts.push(`10% ${fmtQty(half)}`);
+    if(full) parts.push(`20% ${fmtQty(full)}`);
+    el.textContent = parts.length ? '该日各档：' + parts.join(' · ') : '';
+  };
+  renderDateHint();
+
   box.querySelectorAll('[data-ptyp]').forEach(b=>{
     b.onclick = ()=>{
       if(b.dataset.ptyp==='reset'){
@@ -847,12 +986,12 @@ function bindCalc(){
   box.querySelectorAll('[data-qtyp]').forEach(b=>{
     b.onclick = ()=>{
       const t = b.dataset.qtyp;
-      if(t==='hundred') CALC_QTY = Math.min(CALC_QTY_DEFAULT, CALC_CTX.totalQty);
-      else if(t==='all') CALC_QTY = CALC_CTX.totalQty;
-      else if(t==='half') CALC_QTY = Math.max(1, Math.floor(CALC_CTX.totalQty/2));
+      if(t==='hundred') CALC_QTY = Math.min(CALC_QTY_DEFAULT, sellQtyCap());
+      else if(t==='all') CALC_QTY = sellQtyCap();
+      else if(t==='half') CALC_QTY = Math.max(1, Math.floor(sellQtyCap()/2));
       else if(t==='freetax'){
         // 免税批次数量；若全仓都要交税则为 0，退化为不动并提示
-        const fq = Math.min(freeTaxQty(currentLots()), CALC_CTX.totalQty);
+        const fq = Math.min(freeTaxQty(currentLots(), calcSellDate()), sellQtyCap());
         if(fq>0) CALC_QTY = fq;
         else {
           const tip = box.querySelector('.calc-tip');
@@ -1065,7 +1204,7 @@ let DETAIL_REQ = 0;
 
 async function openStock(code, name, fromPop){
   CURSTOCK = {code, name};
-  CALC_QTY = 0; CALC_PRICE = 0;  // 切换标的时重置计算器
+  CALC_QTY = 0; CALC_PRICE = 0; CALC_DATE = '';  // 切换标的时重置计算器
   TAX = null;                     // 清掉上一只票的税批次，防止计算器读到旧数据
   const myReq = ++DETAIL_REQ;
   // 地址栏同步：fromPop=true 时是前进/后退触发，不再写历史
