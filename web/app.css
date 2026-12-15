@@ -180,7 +180,9 @@ tr.dhold.on .pick{opacity:1;color:var(--brand);font-weight:600}
 #calcQtyInput{width:96px}
 .stepper .step{width:34px;height:36px;border:0;background:var(--brand-bg);color:var(--brand);font-size:17px;cursor:pointer;font-weight:600;line-height:1}
 .stepper .step:hover{background:var(--brand);color:#fff}
-.calc-quick{display:flex;gap:8px}
+.calc-group{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-top:1px dashed var(--line)}
+.calc-group:first-child{border-top:0;padding-top:0}
+.calc-quick{display:flex;gap:8px;flex-wrap:wrap}
 .btn-sm{padding:5px 12px;font-size:12px}
 .calc-tip{min-height:16px;line-height:16px}
 .calc-tip.warn{color:#b26a00}

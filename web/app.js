@@ -70,7 +70,7 @@ function setView(v){
 }
 
 // ================= 视图一：持仓成本 =================
-let RAW = [], ACCTS = [], VIEW = 'merged', ACCT = '', SORT = {key:'market_value', dir:-1}, QUERY = '';
+let RAW = [], ACCTS = [], VIEW = 'merged', ACCT = '', SORT = {key:'hold_rate', dir:-1}, QUERY = '';
 let COST_STAMP = '';
 
 // 账户分组：东北与东北融为同一资金池，统一显示为「东北系」
@@ -775,25 +775,33 @@ function renderCalc(){
     <h2>卖出盈亏计算器 <span class="sub fs12 fw400">默认价＝不小于含息成本价的最小价位（${dec} 位小数）</span></h2>
     <div class="calc-body">
       <div class="calc-inputs">
-        <div class="calc-row">
-          <label for="calcPriceInput">卖出价</label>
-          <div class="stepper">${stepBtn('price',-1)}<input class="si" id="calcPriceInput" type="text" inputmode="decimal" autocomplete="off" value="${pv}">${stepBtn('price',1)}</div>
-          <button class="btn btn-sm" data-ptyp="minprofit" title="预计盈利为正的最小价位">最小盈利价</button>
-          <button class="btn btn-sm" data-ptyp="reset" title="恢复为默认卖出价">默认价</button>
+        <div class="calc-group">
+          <div class="calc-row">
+            <label for="calcPriceInput">卖出价</label>
+            <div class="stepper">${stepBtn('price',-1)}<input class="si" id="calcPriceInput" type="text" inputmode="decimal" autocomplete="off" value="${pv}">${stepBtn('price',1)}</div>
+          </div>
+          <div class="calc-quick">
+            <button class="btn btn-sm" data-ptyp="minprofit" title="预计盈利为正的最小价位">最小盈利价</button>
+            <button class="btn btn-sm" data-ptyp="reset" title="恢复为默认卖出价">默认价</button>
+          </div>
         </div>
-        <div class="calc-row">
-          <label for="calcQtyInput">卖出数量</label>
-          <div class="stepper">${stepBtn('qty',-100)}<input class="si" id="calcQtyInput" type="text" inputmode="numeric" autocomplete="off" value="${qty}">${stepBtn('qty',100)}</div>
-          <span class="sub fs12">共 ${fmtQty(totalQty)} 股</span>
+
+        <div class="calc-group">
+          <div class="calc-row">
+            <label for="calcQtyInput">卖出数量</label>
+            <div class="stepper">${stepBtn('qty',-100)}<input class="si" id="calcQtyInput" type="text" inputmode="numeric" autocomplete="off" value="${qty}">${stepBtn('qty',100)}</div>
+            <span class="sub fs12">共 ${fmtQty(totalQty)} 股</span>
+          </div>
+          <div class="calc-quick">
+            <button class="btn btn-sm" data-qtyp="hundred">100股</button>
+            <button class="btn btn-sm" data-qtyp="all">全部</button>
+            <button class="btn btn-sm" data-qtyp="half">一半</button>
+            <button class="btn btn-sm" data-qtyp="freetax" title="按 FIFO 顺序只卖已满 1 年、不产生红利税的批次">免红利税</button>
+          </div>
         </div>
-        <div class="calc-quick">
-          <button class="btn btn-sm" data-qtyp="hundred">100股</button>
-          <button class="btn btn-sm" data-qtyp="all">全部</button>
-          <button class="btn btn-sm" data-qtyp="half">一半</button>
-          <button class="btn btn-sm" data-qtyp="freetax" title="按 FIFO 顺序只卖已满 1 年、不产生红利税的批次">免红利税</button>
-        </div>
+
         <div class="sub fs12 calc-tip"></div>
-        <div class="sub fs12">可直接输入价格与数量；两侧按钮按最小价位 ${Math.pow(10,-dec).toFixed(dec)} 元微调</div>
+        <div class="sub fs12">可直接输入价格与数量；价格两侧按钮按最小价位 ${Math.pow(10,-dec).toFixed(dec)} 元微调</div>
       </div>
 
       <div class="calc-result"></div>
