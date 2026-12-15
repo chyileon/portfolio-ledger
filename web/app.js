@@ -70,32 +70,16 @@ function setView(v){
 }
 
 // ================= 视图一：持仓成本 =================
-let RAW = [], ACCTS = [], VIEW = 'merged', ACCT = '', SORT = {key:'hold_rate', dir:-1}, QUERY = '';
+let RAW = [], ACCTS = [], SORT = {key:'hold_rate', dir:-1}, QUERY = '';
 let COST_STAMP = '';
 
 // 账户分组：东北与东北融为同一资金池，统一显示为「东北系」
 function ACCT_GROUP(name){
   return (name==='东北'||name==='东北融') ? '东北系' : name;
 }
-// 分组后的账户列表（保持原顺序）
-function accounts(){
-  const out=[];
-  for(const h of RAW){ const g=ACCT_GROUP(h.account); if(!out.includes(g)) out.push(g); }
-  return out;
-}
-// 取某分组下的原始持仓行
-function rowsOfGroup(g){
-  return RAW.filter(h=>ACCT_GROUP(h.account)===g);
-}
-
-// 融资负债：账户级口径，直接取 TZZB 推送值，不逐票分摊
-// 传 acctName 则只取该账户；不传则汇总全部账户
-function acctLiability(acctName){
-  // acctName 可能是分组名（东北系），按分组匹配原始账户
-  const src = acctName
-    ? ACCTS.filter(a=>ACCT_GROUP(a.account)===ACCT_GROUP(acctName))
-    : ACCTS;
-  return src.reduce((s,a)=>s+(a.total_liability||0),0);
+// 融资负债：账户级口径，直接取 TZZB 推送值，不逐票分摊（全部账户合计）
+function acctLiability(){
+  return ACCTS.reduce((s,a)=>s+(a.total_liability||0),0);
 }
 
 function mergedRows(){
@@ -141,12 +125,12 @@ function costFiltered(rows){
   return out;
 }
 
-function costSummary(rows, acctName){
+function costSummary(rows){
   const mv=rows.reduce((s,r)=>s+(r.market_value||0),0);
   const cost=rows.reduce((s,r)=>s+(r.total_cost!==undefined?r.total_cost:r.qty*r.cost_price),0);
   const profit=rows.reduce((s,r)=>s+(r.hold_profit||0),0);
   const interest=rows.reduce((s,r)=>s+(r.interest||0),0);
-  const debt=acctLiability(acctName);
+  const debt=acctLiability();
   return {mv,cost,profit,interest,debt,rate:cost?profit/cost:0,
     codes:new Set(rows.map(r=>r.code)).size, accts: ACCTS.length || new Set(RAW.map(h=>h.account)).size};
   // accts 用 RAW 全量账户，避免合并行去重后把账户数算少
@@ -167,8 +151,8 @@ const COST_COLS = [
   {key:'hold_rate',label:'盈亏率'}
 ];
 
-function renderCostCards(rows, acctName){
-  const s = costSummary(rows, acctName);
+function renderCostCards(rows){
+  const s = costSummary(rows);
   $('costCards').innerHTML = `
     <div class="card"><div class="k">总市值</div><div class="v">¥${fmt(s.mv)}</div></div>
     <div class="card"><div class="k">账本总成本</div><div class="v">¥${fmt(s.cost)}</div></div>
@@ -216,7 +200,7 @@ function costCell(r,col){
 
 function costTableHTML(rows,title,badge){
   const data = costFiltered(rows);
-  const s = costSummary(data, null);
+  const s = costSummary(data);
   const head = COST_COLS.map(c=>`<th class="${c.l?'l':''} sortable" data-key="${c.key}">${c.label}${SORT.key===c.key?`<span class="arrow">${SORT.dir<0?'▼':'▲'}</span>`:''}</th>`).join('');
   let body = '';
   if(!data.length) body = `<tr><td colspan="${COST_COLS.length}" class="l sub pad24-14">无匹配记录</td></tr>`;
@@ -258,45 +242,12 @@ function buildStamp(d){
   return txt;
 }
 
-function renderCostAcctTabs(){
-  const box = $('costAcctTabs');
-  if(VIEW!=='account'){ box.style.display='none'; return; }
-  box.style.display='flex';
-  box.innerHTML = `<div class="tab ${ACCT===''?'active':''}" data-acct="">全部账户</div>` +
-    accounts().map(x=>`<div class="tab ${ACCT===x?'active':''}" data-acct="${esc(x)}">${esc(x)}</div>`).join('');
-  box.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{ ACCT=t.dataset.acct; renderCost(); renderCostAcctTabs(); });
-}
-
 function renderCost(){
-  const viewRows = VIEW==='merged' ? mergedRows() : (ACCT ? rowsOfGroup(ACCT) : RAW);
-  // 负债传分组名：东北系需汇总东北+东北融两账户
-  renderCostCards(viewRows, ACCT||null);
+  // 固定合并视图：按股票汇总全部账户
+  const viewRows = mergedRows();
+  renderCostCards(viewRows);
   const box = $('costTables');
-  if(VIEW==='merged'){
-    const mr = mergedRows();
-    box.innerHTML = costTableHTML(mr,'合并账户 · 按股票汇总',`<span class="badge">${mr.length} 只标的</span>`);
-  }else{
-    const grpInfo = g => {
-      const rs = rowsOfGroup(g);
-      const types = [...new Set(rs.map(h=>h.account_type).filter(Boolean))];
-      // 信用优先展示（东北系含信用账户）
-      const type = types.includes('信用') ? '信用' : (types[0]||'');
-      return {n:rs.length, type};
-    };
-    if(ACCT){
-      const info = grpInfo(ACCT);
-      const at = info.type==='信用'?'credit':'normal';
-      box.innerHTML = costTableHTML(rowsOfGroup(ACCT), ACCT+' · 持仓明细',
-        `<span class="badge ${at}">${esc(info.type)}</span><span class="badge">${info.n} 只</span>`);
-    }else{
-      box.innerHTML = accounts().map(a=>{
-        const info = grpInfo(a);
-        const at = info.type==='信用'?'credit':'normal';
-        return costTableHTML(rowsOfGroup(a), a+' · 持仓明细',
-          `<span class="badge ${at}">${esc(info.type)}</span><span class="badge">${info.n} 只</span>`);
-      }).join('');
-    }
-  }
+  box.innerHTML = costTableHTML(viewRows,'持仓汇总',`<span class="badge">${viewRows.length} 只标的</span>`);
   box.querySelectorAll('th.sortable').forEach(th=>th.onclick=()=>{
     const k=th.dataset.key;
     if(SORT.key===k) SORT.dir*=-1; else SORT={key:k,dir:(k==='code'||k==='name'||k==='accts')?1:-1};
@@ -337,7 +288,7 @@ async function loadCost(){
     if(!RAW.length){ $('costLoading').innerHTML='<div class="empty">暂无持仓数据</div>'; return; }
     $('costLoading').style.display='none'; $('costContent').style.display='block';
     $('stamp').textContent = COST_STAMP;
-    renderCostAcctTabs(); renderCost();
+    renderCost();
   }catch(e){
     $('costLoading').style.display='none';
     if(!handleAuth(e)) showErr('持仓加载失败：'+e.message+'（如为证书提示，请先在浏览器信任 CA 证书）');
@@ -1206,10 +1157,6 @@ window.addEventListener('popstate', ()=>{
 });
 
 // 成本视图
-document.querySelectorAll('#costTabs .tab').forEach(t=>t.onclick=()=>{
-  document.querySelectorAll('#costTabs .tab').forEach(x=>x.classList.remove('active'));
-  t.classList.add('active'); VIEW=t.dataset.view; renderCostAcctTabs(); renderCost();
-});
 $('costSearch').oninput=e=>{ QUERY=e.target.value; renderCost(); };
 
 // 详情视图筛选
