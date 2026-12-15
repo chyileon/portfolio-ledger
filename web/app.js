@@ -745,7 +745,7 @@ function renderCalc(){
           <button class="btn btn-sm" data-qtyp="half">一半</button>
           <button class="btn btn-sm" data-qtyp="reset">重置</button>
         </div>
-        <div class="sub fs12">可直接输入价格与数量，支持键盘编辑</div>
+        <div class="sub fs12">可直接输入价格与数量；两侧按钮按最小价位 ${Math.pow(10,-dec).toFixed(dec)} 元微调</div>
       </div>
 
       <div class="calc-result"></div>
@@ -810,8 +810,10 @@ function bindCalc(){
       const d = Number(b.dataset.d);
       const cur = calcCurrent();
       if(b.dataset.step==='price'){
-        const step = Math.pow(10, -dec);
-        CALC_PRICE = Math.max(step, +(Math.round((cur.price + d)/step)*step).toFixed(dec)); // 价格按 1 元步进
+        // 按最小价位（2 位小数时为 0.01）微调：先折算成整数价位再加减，避免浮点漂移
+        const unit = Math.pow(10, -dec);
+        const ticks = Math.round(cur.price/unit) + d;
+        CALC_PRICE = Math.max(unit, +(ticks*unit).toFixed(dec));
       }else{
         CALC_QTY = Math.max(1, Math.min(CALC_CTX.totalQty, cur.qty + d));
       }
