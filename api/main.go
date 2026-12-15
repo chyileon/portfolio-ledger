@@ -775,6 +775,7 @@ func handlePushHoldings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateTaxLots()
+	invalidateInterestCache()
 	writeOK(w, map[string]any{"snapshot_at": p.SnapshotAt, "rows": len(p.Holdings)})
 }
 
@@ -866,6 +867,7 @@ func handlePushTrades(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateTaxLots()
+	invalidateInterestCache()
 	writeOK(w, map[string]any{"inserted": ins, "skipped_duplicate": skip})
 }
 
@@ -1110,6 +1112,7 @@ func handlePushAccountHoldings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateTaxLots()
+	invalidateInterestCache()
 	writeOK(w, map[string]any{"snapshot_at": p.SnapshotAt, "rows": rows, "accounts": len(p.Accounts)})
 }
 

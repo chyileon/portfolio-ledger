@@ -101,7 +101,13 @@ func simulateDebtInterest(evs []debtEvent, asOf time.Time, accountType, account 
 	}
 	order := []string{}
 	agg := map[string]float64{}
+	asOfStr := asOf.Format("2006-01-02")
 	for _, e := range evs {
+		// 只取截止日（含）之前的事件：asOf 之后才发生的买入/卖出不能倒灌进余额，
+		// 否则用历史日期计算时会把"未来"的本金算成欠款，利息偏大。
+		if e.date > asOfStr {
+			continue
+		}
 		if _, ok := agg[e.date]; !ok {
 			order = append(order, e.date)
 		}
@@ -172,6 +178,14 @@ func acctGroup(accountID, accountName string) string {
 // 保证前端查表逻辑不变、组内各账户利息之和等于该组的真实利息。
 func computeAllInterest(asOfDate string) map[string]InterestInfo {
 	result := map[string]InterestInfo{}
+	// 口径说明（为何只取这四种 op）：
+	//   - 买入/卖出/派息/缴税 才真正占用或偿还该票的融资本金，构成欠款曲线。
+	//   - 「入账」均为零成本建仓（打新中签、转债配售、送股等到账，实测 money=0），
+	//     没有资金流出，因此不该产生负债与利息；FIFO 仍按买入建仓处理（taxlot.go），
+	//     以便红利税能识别这批股份。两者口径差异是刻意的，不是漏算。
+	//   - 「转出」「转入」为账户间担保品/资金划转，money>0 的记录 qty=0 且无 code，
+	//     已被下面的 LENGTH(code)=6 过滤；即便带 code 也在 stockDebtSeries 里按
+	//     amt<=0 剔除。划转不产生融资负债。
 	rows, err := db.Query(`SELECT account_id,account_name,account_type,trade_date,code,op,qty,price,money,fee_total
 		FROM trade_records
 		WHERE op IN ('买入','卖出','派息','缴税')
@@ -309,6 +323,16 @@ func computeAllInterest(asOfDate string) map[string]InterestInfo {
 	log.Printf("[interest] 完成 %d 个标的，截止 %s，累计利息 %.2f，融资逐票负债合计 %.2f（%d组）",
 		len(result), asOfDate, totalInterest, totalDebt, marginCnt)
 	return result
+}
+
+// invalidateInterestCache 在流水或持仓快照被写入后调用，强制下次重算。
+// 必须与 invalidateTaxLots 成对调用：利息依赖 trade_records 的完整流水，
+// 只按 asOfDate 判断是否重算会在「同一快照日内补推流水」时返回旧值。
+func invalidateInterestCache() {
+	interestCacheMu.Lock()
+	interestCache = nil
+	interestCacheDate = ""
+	interestCacheMu.Unlock()
 }
 
 // getInterestCache 懒加载；快照日期变化时重算
