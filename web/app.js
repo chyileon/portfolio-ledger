@@ -779,6 +779,7 @@ function renderCalc(){
           <label for="calcPriceInput">卖出价</label>
           <div class="stepper">${stepBtn('price',-1)}<input class="si" id="calcPriceInput" type="text" inputmode="decimal" autocomplete="off" value="${pv}">${stepBtn('price',1)}</div>
           <button class="btn btn-sm" data-ptyp="minprofit" title="预计盈利为正的最小价位">最小盈利价</button>
+          <button class="btn btn-sm" data-ptyp="reset" title="恢复为默认卖出价">默认价</button>
         </div>
         <div class="calc-row">
           <label for="calcQtyInput">卖出数量</label>
@@ -790,7 +791,6 @@ function renderCalc(){
           <button class="btn btn-sm" data-qtyp="all">全部</button>
           <button class="btn btn-sm" data-qtyp="half">一半</button>
           <button class="btn btn-sm" data-qtyp="freetax" title="按 FIFO 顺序只卖已满 1 年、不产生红利税的批次">免红利税</button>
-          <button class="btn btn-sm" data-qtyp="reset">重置</button>
         </div>
         <div class="sub fs12 calc-tip"></div>
         <div class="sub fs12">可直接输入价格与数量；两侧按钮按最小价位 ${Math.pow(10,-dec).toFixed(dec)} 元微调</div>
@@ -872,6 +872,11 @@ function bindCalc(){
   // 最小盈利价：按当前数量求解，盈利对价格单调递增，二分/逐档推进结果一致
   box.querySelectorAll('[data-ptyp]').forEach(b=>{
     b.onclick = ()=>{
+      if(b.dataset.ptyp==='reset'){
+        CALC_PRICE = 0; // 0 表示回到默认价（不小于含息成本价的最小价位）
+        commit();
+        return;
+      }
       if(b.dataset.ptyp!=='minprofit') return;
       const cur = calcCurrent();
       if(!cur) return;
@@ -900,7 +905,6 @@ function bindCalc(){
           return;
         }
       }
-      else { CALC_PRICE = 0; CALC_QTY = 0; }
       commit();
     };
   });
