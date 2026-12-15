@@ -73,9 +73,9 @@ function setView(v){
 let RAW = [], ACCTS = [], SORT = {key:'hold_rate', dir:-1}, QUERY = '';
 let COST_STAMP = '';
 
-// 账户分组：东北与东北融为同一资金池，统一显示为「东北系」
+// 账户分组：东北与东北融为同一资金池，统一显示为「东北证券」
 function ACCT_GROUP(name){
-  return (name==='东北'||name==='东北融') ? '东北系' : name;
+  return (name==='东北'||name==='东北融'||name==='东北系') ? '东北证券' : name;
 }
 // 融资负债：账户级口径，直接取 TZZB 推送值，不逐票分摊（全部账户合计）
 function acctLiability(){
@@ -310,7 +310,7 @@ function acctBadge(type){
   return `<span class="badge ${type==='信用'?'credit':'normal'}">${esc(type||'')}</span>`;
 }
 
-// 该股持仓：按账户逐行（东北与东北融合并为「东北系」），详情页恒定口径
+// 该股持仓：按账户逐行（东北与东北融合并为「东北证券」），详情页恒定口径
 function stockHoldings(code){
   const m = new Map();
   for(const h of RAW){

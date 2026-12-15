@@ -548,7 +548,7 @@ func handleTrades(w http.ResponseWriter, r *http.Request) {
 	// account：按账户筛选。东北与东北融视为同一账户（同一资金池），
 	// 传任一名称都会命中两者。
 	if v := qs.Get("account"); v != "" {
-		if acctGroup("", v) == "东北系" {
+		if acctGroup("", v) == acctGroupName {
 			where = append(where, "account_name IN ('东北','东北融')")
 		} else {
 			where = append(where, "account_name=?")
@@ -601,7 +601,7 @@ func handleTrades(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, "scan_error", err.Error())
 			return
 		}
-		// 展示口径：东北与东北融不区分，统一显示为「东北系」
+		// 展示口径：东北与东北融不区分，统一显示为「东北证券」
 		t.AccountName = acctGroup(t.AccountID, t.AccountName)
 		list = append(list, t)
 		switch t.Op {
@@ -652,8 +652,8 @@ func handleTradeFilterOptions(w http.ResponseWriter, r *http.Request) {
 		N           int    `json:"n"`
 	}
 	accts := []acctOpt{}
-	// 东北与东北融合并为一个筛选项「东北系」
-	if rows, err := db.Query(`SELECT CASE WHEN account_name IN ('东北','东北融') THEN '东北系'
+	// 东北与东北融合并为一个筛选项（名称见 acctGroupName）
+	if rows, err := db.Query(`SELECT CASE WHEN account_name IN ('东北','东北融') THEN '东北证券'
 			ELSE account_name END AS grp,
 			MAX(account_type) AS at, COUNT(*) AS n
 		FROM trade_records WHERE LENGTH(COALESCE(code,''))=6

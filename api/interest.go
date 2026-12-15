@@ -148,10 +148,13 @@ func simulateDebtInterest(evs []debtEvent, asOf time.Time, accountType, account 
 // 2026-12-11 用户定义：东北(普通) 与 东北融(信用) 是同一套资金来回划转，
 // 计息时必须当成一个账户看，否则剔除划转后本金留在原账户、卖出落在另一账户，
 // 会把同一笔持仓的欠款重复累计。其余账户各自独立成组。
+// acctGroupName 东北普通与东北融（信用）合并后的展示名。
+const acctGroupName = "东北证券"
+
 func acctGroup(accountID, accountName string) string {
 	if accountID == "108734360" || accountID == "112698076" ||
 		accountName == "东北" || accountName == "东北融" {
-		return "东北系"
+		return acctGroupName
 	}
 	return accountName
 }
