@@ -577,10 +577,21 @@ const SELL_FEE = {
 let CALC_QTY = 0;   // 用户调整后的卖出数量（0 表示用默认=全部持仓）
 let CALC_PRICE = 0; // 用户调整后的卖出价（0 表示用默认）
 
-// 默认卖出价：大于等于含息成本价的最小整数价位（用户 2026-12-14 明确）
-function defaultSellPrice(costWithInt){
+// 取「当前价」在页面上实际显示的小数位数（与 .card 里的实时股价同一口径）
+function currentPriceDecimals(p){
+  const s = fmt(p);
+  const i = s.indexOf('.');
+  return i<0 ? 0 : (s.length - i - 1);
+}
+
+// 默认卖出价：不小于含息成本价的最小合法价位（小数位数与当前价一致）
+function defaultSellPrice(costWithInt, dec){
   if(!(costWithInt>0)) return 0;
-  return Math.ceil(costWithInt);
+  const d = dec===undefined ? 2 : dec;
+  const step = Math.pow(10, -d);
+  // 先按步长向上取整到「最小价位」，再消除浮点误差
+  const ticks = Math.ceil(costWithInt/step - 1e-9);
+  return +(ticks*step).toFixed(d);
 }
 
 function calcSellFees(amount){
@@ -625,7 +636,7 @@ function currentLots(){
 }
 
 // 计算器上下文（renderCalc 时写入，供结果区局部刷新复用）
-let CALC_CTX = null; // {defPrice, totalQty, costWithIntTotal}
+let CALC_CTX = null; // {defPrice, totalQty, costWithIntTotal, dec}
 
 // 从当前持仓推导计算器上下文；持仓为 0 时返回 {totalQty:0}，无数据返回 null
 function calcContext(){
@@ -634,8 +645,11 @@ function calcContext(){
   const s = stockSummary(rows);
   const totalQty = Math.round(s.qty||0);
   if(totalQty<=0) return {totalQty:0};
+  // 报价小数位与页面「实时股价」显示完全一致；无实时价时退回账本成本价推断
+  const dec = currentPriceDecimals(s.price || s.cost_price || 0);
   return {
-    defPrice: defaultSellPrice(s.cost_with_int),
+    defPrice: defaultSellPrice(s.cost_with_int, dec),
+    dec,
     totalQty,
     costWithIntTotal: (s.cost||0) + (s.interest||0), // 含息成本总额
   };
@@ -706,14 +720,15 @@ function renderCalc(){
   }
   CALC_CTX = ctx;
   const totalQty = ctx.totalQty;
+  const dec = ctx.dec;
   const {price, qty} = calcCurrent();
-  const pv = price.toFixed(2);
+  const pv = price.toFixed(dec);
 
   const stepBtn = (id,d)=>`<button class="step" data-step="${id}" data-d="${d}">${d>0?'+':'−'}</button>`;
 
   box.innerHTML = `
   <div class="panel calc-panel">
-    <h2>卖出盈亏计算器 <span class="sub fs12 fw400">默认价＝不小于含息成本价的最小整数</span></h2>
+    <h2>卖出盈亏计算器 <span class="sub fs12 fw400">默认价＝不小于含息成本价的最小价位（${dec} 位小数）</span></h2>
     <div class="calc-body">
       <div class="calc-inputs">
         <div class="calc-row">
@@ -745,11 +760,12 @@ function bindCalc(){
   if(!box || !CALC_CTX) return;
   const pin = $('calcPriceInput'), qin = $('calcQtyInput');
 
+  const dec = CALC_CTX.dec;
   // 输入框数值写回视图（仅更新另一侧，不重绘自身）
   const syncInputs = ()=>{
     const cur = calcCurrent();
     if(!cur) return;
-    if(pin && document.activeElement!==pin) pin.value = cur.price.toFixed(2);
+    if(pin && document.activeElement!==pin) pin.value = cur.price.toFixed(dec);
     if(qin && document.activeElement!==qin) qin.value = String(cur.qty);
   };
   const commit = ()=>{ syncInputs(); renderCalcResult(); };
@@ -763,9 +779,10 @@ function bindCalc(){
     pin.addEventListener('blur', ()=>{
       let v = parseFloat(pin.value.replace(/[^\d.]/g,''));
       if(!isFinite(v) || v<=0) v = CALC_CTX.defPrice;
-      v = Math.round(v*100)/100;
+      const step = Math.pow(10, -dec);
+      v = +(Math.round(v/step)*step).toFixed(dec); // 对齐到 1 个价位
       CALC_PRICE = v;
-      pin.value = v.toFixed(2);
+      pin.value = v.toFixed(dec);
       renderCalcResult();
     });
     pin.addEventListener('keydown', e=>{ if(e.key==='Enter'){ pin.blur(); } });
@@ -793,7 +810,8 @@ function bindCalc(){
       const d = Number(b.dataset.d);
       const cur = calcCurrent();
       if(b.dataset.step==='price'){
-        CALC_PRICE = Math.max(0.01, Math.round((cur.price + d)*100)/100); // 价格按 1 元步进
+        const step = Math.pow(10, -dec);
+        CALC_PRICE = Math.max(step, +(Math.round((cur.price + d)/step)*step).toFixed(dec)); // 价格按 1 元步进
       }else{
         CALC_QTY = Math.max(1, Math.min(CALC_CTX.totalQty, cur.qty + d));
       }
