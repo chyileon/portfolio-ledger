@@ -72,6 +72,7 @@ function setView(v){
 // ================= 视图一：持仓成本 =================
 let RAW = [], ACCTS = [], SORT = {key:'hold_rate', dir:-1}, QUERY = '';
 let COST_STAMP = '';
+let SNAP_DATE = ''; // 持仓快照日期（YYYY-MM-DD）；利息只累计到这一天，之后由前端按卖出日顺延
 
 // 账户分组：东北与东北融为同一资金池，统一显示为「东北证券」
 function ACCT_GROUP(name){
@@ -232,6 +233,7 @@ function fmtRTTime(t){
 }
 function buildStamp(d){
   const snap = d.snapshot_at || '—';
+  SNAP_DATE = /^\d{4}-\d{2}-\d{2}/.test(snap) ? snap.slice(0,10) : '';
   let txt = '持仓快照 ' + snap;
   if(d.rt_hit){
     txt += ' · 实时行情 ' + fmtRTTime(d.rt_at) + '（' + d.rt_hit + ' 只）';
@@ -317,13 +319,16 @@ function stockHoldings(code){
     if(h.code!==code) continue;
     const g = ACCT_GROUP(h.account);
     if(!m.has(g)) m.set(g,{account:g,account_type:'',account_id:h.account_id,
-      qty:0,cost:0,interest:0,mv:0,profit:0,price:h.price});
+      qty:0,cost:0,interest:0,mv:0,profit:0,price:h.price,debt:0,rate:0});
     const r = m.get(g);
     r.qty += h.qty||0;
     r.cost += (h.qty||0)*(h.cost_price||0);
     r.interest += h.interest||0;
     r.mv += h.market_value||0;
     r.profit += h.hold_profit||0;
+    // 融资负债与利率要带出来：计算器用它们推算快照日之后顺延的利息
+    r.debt += h.debt||0;
+    if(h.interest_rate>0) r.rate = h.interest_rate;
     r.price = h.price;
     if(h.account_type==='信用') r.account_type='信用';
     else if(!r.account_type) r.account_type=h.account_type||'';
@@ -336,7 +341,8 @@ function stockHoldings(code){
     total_cost: r.cost,
     price:r.price, market_value:r.mv,
     hold_profit:r.profit, hold_rate: r.cost? r.profit/r.cost : 0,
-    interest:r.interest
+    interest:r.interest,
+    debt:r.debt, interest_rate:r.rate
   }));
 }
 
@@ -529,6 +535,9 @@ let CALC_QTY = 0;   // 用户调整后的卖出数量（0 表示用默认=100 �
 let CALC_DATE = ''; // 卖出日期（空表示今天）；影响红利税档位
 const CALC_QTY_DEFAULT = 100; // 卖出数量默认值（用户 2026-12-15 指定）
 let CALC_PRICE = 0; // 用户调整后的卖出价（0 表示用默认）
+// 价格是否由「最小盈利价」按钮自动算出：换卖出日期时需按新成本重算，
+// 否则会残留上一个日期的价位。用户手动改过价格则置为 false，不再自动覆盖。
+let CALC_PRICE_AUTO = false;
 
 // 取「当前价」在页面上实际显示的小数位数（与 .card 里的实时股价同一口径）
 function currentPriceDecimals(p){
@@ -545,6 +554,37 @@ function defaultSellPrice(costWithInt, dec){
   // 先按步长向上取整到「最小价位」，再消除浮点误差
   const ticks = Math.ceil(costWithInt/step - 1e-9);
   return +(ticks*step).toFixed(d);
+}
+
+// ===== 融资利息顺延（快照日 → 卖出日） =====
+// 后端 interest 字段只累计到持仓快照那一天；卖出日期往后选时债务仍在计息，
+// 若不加这段「新增利息」，含息成本不变 → 默认价与最小盈利价都会恒定，与日期无关。
+// 计息口径与后端 interest.go 完全一致：本金 × 年利率 × 实际天数 ÷ 360，仅欠款计息。
+const DAYS_IN_YEAR = 360;
+
+// 两个 YYYY-MM-DD 之间的整天数（b 晚于 a 为正）
+function daysBetween(a, b){
+  const pa = /^(\d{4})-(\d{2})-(\d{2})$/.exec(a||'');
+  const pb = /^(\d{4})-(\d{2})-(\d{2})$/.exec(b||'');
+  if(!pa || !pb) return 0;
+  const ta = Date.UTC(+pa[1], +pa[2]-1, +pa[3]);
+  const tb = Date.UTC(+pb[1], +pb[2]-1, +pb[3]);
+  return Math.round((tb-ta)/86400000);
+}
+
+// 快照日到卖出日之间新增的融资利息合计（按各持仓行自己的负债与利率）
+function accrualInterest(rows, sellDate){
+  if(!rows || !rows.length) return 0;
+  if(!SNAP_DATE || !sellDate) return 0;
+  const n = daysBetween(SNAP_DATE, sellDate);
+  if(!(n > 0)) return 0; // 卖出日不晚于快照日：无新增利息
+  let extra = 0;
+  for(const r of rows){
+    const debt = r.debt || 0;
+    const rate = r.interest_rate || 0;
+    if(debt > 0 && rate > 0) extra += debt * rate * n / DAYS_IN_YEAR;
+  }
+  return extra;
 }
 
 function calcSellFees(amount){
@@ -701,7 +741,8 @@ function currentLots(){
 }
 
 // 计算器上下文（renderCalc 时写入，供结果区局部刷新复用）
-let CALC_CTX = null; // {defPrice, totalQty, costWithIntTotal, dec}
+// costWithIntTotal 会随卖出日期变化：快照日之后的融资利息按天累加到成本里
+let CALC_CTX = null; // {defPrice, totalQty, costWithIntTotal, dec, snapCost, snapInterest, accrueDays}
 
 // 从当前持仓推导计算器上下文；持仓为 0 时返回 {totalQty:0}，无数据返回 null
 function calcContext(){
@@ -712,11 +753,21 @@ function calcContext(){
   if(totalQty<=0) return {totalQty:0};
   // 报价小数位与页面「实时股价」显示完全一致；无实时价时退回账本成本价推断
   const dec = currentPriceDecimals(s.price || s.cost_price || 0);
+  // 快照日含息成本（账本成本 + 已计利息）
+  const snapCost = (s.cost||0) + (s.interest||0);
+  // 卖出日相对快照日新增的融资利息：往后选日期时成本会上升，
+  // 默认价与最小盈利价随之抬高，符合「等得越久、保本线越高」的直觉。
+  const sd = calcSellDate();
+  const accrue = accrualInterest(rows, sd);
+  const costWithIntTotal = snapCost + accrue;
   return {
-    defPrice: defaultSellPrice(s.cost_with_int, dec),
+    defPrice: defaultSellPrice(costWithIntTotal/totalQty, dec),
     dec,
     totalQty,
-    costWithIntTotal: (s.cost||0) + (s.interest||0), // 含息成本总额
+    costWithIntTotal,
+    snapCost,
+    accrue,                        // 快照日之后新增的利息金额
+    accrueDays: daysBetween(SNAP_DATE||'', sd),
   };
 }
 
@@ -756,8 +807,10 @@ function calcResultHTML(price, qty){
   const fee = calcSellFees(amount);
   const netProceeds = amount - fee.total;
 
-  // 按实际卖出比例分摊含息成本
+  // 按实际卖出比例分摊含息成本（含快照日之后顺延的利息）
   const sellCost = costWithIntTotal * (qty/totalQty);
+  // 其中属于「快照后新增利息」的部分，单独列一行便于核对
+  const accruePart = (CALC_CTX.accrue||0) * (qty/totalQty);
   // 税数据是否已就绪：TAX 必须存在且包含当前标的，否则红利税不可信
   const taxReady = !!(TAX && TAX.stocks && TAX.stocks.some(x=>x.code===CURSTOCK.code));
   const dt = taxReady ? calcDividendTax(currentLots(), qty, calcSellDate()) : {tax:0, detail:[]};
@@ -777,6 +830,7 @@ function calcResultHTML(price, qty){
     </div>
     <div class="cr-row"><span>净回款</span><b>¥${fmt(netProceeds)}</b></div>
     <div class="cr-row"><span>含息成本（按卖出比例）</span><b>−¥${fmt(sellCost)}</b></div>
+    ${accruePart>0?`<div class="cr-row fee"><span>其中：快照后新增利息（${CALC_CTX.accrueDays} 天）</span><b class="down">−¥${fmt(accruePart)}</b></div>`:''}
     <div class="cr-row ${dt.tax>0?'fee':''}"><span>红利税</span><b class="${dt.tax>0?'down':''}">${!taxReady?'<span class="sub fs12">税数据加载中…</span>':(dt.tax>0?'−¥'+fmt(dt.tax):'¥0.00')}</b></div>
     ${taxRows?`<div class="scrollx tax-mini"><table><thead><tr><th class="l">买入批次</th><th>股数</th><th>每股股息</th><th>税率</th><th>税额</th></tr></thead><tbody>${taxRows}</tbody></table></div>`:''}
     <div class="cr-row total"><span>预计盈利</span><b class="${cls(profit)}">${profit>0?'+':''}¥${fmt(profit)}</b></div>
@@ -854,6 +908,38 @@ function renderCalc(){
   bindCalc();
 }
 
+// 卖出日期提示：各红利税档位占比 + 快照日之后新增的融资利息
+function renderCalcDateHint(){
+  const el = $('calcDateHint');
+  if(!el) return;
+  const sd = calcSellDate();
+  const lots = currentLots();
+  // 该日尚无持仓：明确告知，避免误以为在算真实场景
+  if(qtyHeldAt(lots, sd) === 0 && lots.length){
+    el.textContent = '该日尚无持仓（所有批次都在此日之后买入）';
+    el.classList.add('warn');
+    return;
+  }
+  el.classList.remove('warn');
+  const parts=[];
+  // 快照日之后新增的融资利息：让用户看到成本为何随日期上移
+  if(CALC_CTX && CALC_CTX.accrue > 0 && CALC_CTX.accrueDays > 0){
+    parts.push(`融资利息 +${fmt(CALC_CTX.accrue)}（${CALC_CTX.accrueDays} 天）`);
+  }
+  let free=0, half=0, full=0;
+  for(const l of lots){
+    if(l.buy_date && l.buy_date > sd) continue; // 该日尚未买入
+    const t = lotTaxAt(l, sd);
+    if(t.rate===0) free += l.qty;
+    else if(t.rate===10) half += l.qty;
+    else full += l.qty;
+  }
+  if(free) parts.push(`免税 ${fmtQty(free)}`);
+  if(half) parts.push(`10% ${fmtQty(half)}`);
+  if(full) parts.push(`20% ${fmtQty(full)}`);
+  el.textContent = parts.length ? '该日：' + parts.join(' · ') : '';
+}
+
 function bindCalc(){
   const box = $('dCalcBox');
   if(!box || !CALC_CTX) return;
@@ -873,7 +959,7 @@ function bindCalc(){
   if(pin){
     pin.addEventListener('input', ()=>{
       const v = parseFloat(pin.value.replace(/[^\d.]/g,''));
-      if(isFinite(v) && v>0){ CALC_PRICE = v; renderCalcResult(); }
+      if(isFinite(v) && v>0){ CALC_PRICE = v; CALC_PRICE_AUTO = false; renderCalcResult(); }
     });
     pin.addEventListener('blur', ()=>{
       let v = parseFloat(pin.value.replace(/[^\d.]/g,''));
@@ -881,6 +967,7 @@ function bindCalc(){
       const step = Math.pow(10, -dec);
       v = +(Math.round(v/step)*step).toFixed(dec); // 对齐到 1 个价位
       CALC_PRICE = v;
+      CALC_PRICE_AUTO = false;
       pin.value = v.toFixed(dec);
       renderCalcResult();
     });
@@ -913,6 +1000,7 @@ function bindCalc(){
         const unit = Math.pow(10, -dec);
         const ticks = Math.round(cur.price/unit) + d;
         CALC_PRICE = Math.max(unit, +(ticks*unit).toFixed(dec));
+        CALC_PRICE_AUTO = false; // 手动微调后不再随日期自动重算
       }else{
         CALC_QTY = Math.max(1, Math.min(sellQtyCap(), cur.qty + d));
       }
@@ -926,6 +1014,16 @@ function bindCalc(){
   if(din){
     din.addEventListener('change', ()=>{
       CALC_DATE = din.value || '';
+      // 成本随日期变化：若价格是「最小盈利价」自动得来的，就按新成本重算它；
+      // 用户手填的价格保持不动（他可能在试某个具体价位）。
+      if(CALC_PRICE_AUTO){
+        const ctx = calcContext();
+        CALC_CTX = ctx && ctx.totalQty>0 ? ctx : null;
+        if(CALC_CTX){
+          const q = calcCurrent().qty;
+          CALC_PRICE = minProfitPrice(q) || 0;
+        }
+      }
       // 上限随日期变化，且「共 X 股」需更新，整块重绘（输入框会重建，故只在 change 时）
       renderCalc();
     });
@@ -936,42 +1034,13 @@ function bindCalc(){
       renderCalc();
     };
   });
-  const renderDateHint = ()=>{
-    const el = $('calcDateHint');
-    if(!el) return;
-    const sd = calcSellDate();
-    // 该日尚无持仓：明确告知，避免误以为在算真实场景
-    const heldByLots = qtyHeldAt(currentLots(), sd);
-    if(heldByLots === 0 && currentLots().length){
-      el.textContent = '该日尚无持仓（所有批次都在此日之后买入）';
-      el.classList.add('warn');
-      return;
-    }
-    el.classList.remove('warn');
-    if(sd === todayStr()){ el.textContent = ''; return; }
-    // 显示该卖出日下各档批次占比
-    const lots = currentLots();
-    if(!lots.length){ el.textContent = ''; return; }
-    let free=0, half=0, full=0;
-    for(const l of lots){
-      if(l.buy_date && l.buy_date > sd) continue; // 该日尚未买入
-      const t = lotTaxAt(l, sd);
-      if(t.rate===0) free += l.qty;
-      else if(t.rate===10) half += l.qty;
-      else full += l.qty;
-    }
-    const parts=[];
-    if(free) parts.push(`免税 ${fmtQty(free)}`);
-    if(half) parts.push(`10% ${fmtQty(half)}`);
-    if(full) parts.push(`20% ${fmtQty(full)}`);
-    el.textContent = parts.length ? '该日各档：' + parts.join(' · ') : '';
-  };
-  renderDateHint();
+  renderCalcDateHint();
 
   box.querySelectorAll('[data-ptyp]').forEach(b=>{
     b.onclick = ()=>{
       if(b.dataset.ptyp==='reset'){
         CALC_PRICE = 0; // 0 表示回到默认价（不小于含息成本价的最小价位）
+        CALC_PRICE_AUTO = false;
         commit();
         return;
       }
@@ -979,7 +1048,7 @@ function bindCalc(){
       const cur = calcCurrent();
       if(!cur) return;
       const p = minProfitPrice(cur.qty);
-      if(p>0){ CALC_PRICE = p; commit(); }
+      if(p>0){ CALC_PRICE = p; CALC_PRICE_AUTO = true; commit(); }
     };
   });
 
@@ -1204,7 +1273,7 @@ let DETAIL_REQ = 0;
 
 async function openStock(code, name, fromPop){
   CURSTOCK = {code, name};
-  CALC_QTY = 0; CALC_PRICE = 0; CALC_DATE = '';  // 切换标的时重置计算器
+  CALC_QTY = 0; CALC_PRICE = 0; CALC_DATE = ''; CALC_PRICE_AUTO = false;  // 切换标的时重置计算器
   TAX = null;                     // 清掉上一只票的税批次，防止计算器读到旧数据
   const myReq = ++DETAIL_REQ;
   // 地址栏同步：fromPop=true 时是前进/后退触发，不再写历史
@@ -1341,11 +1410,15 @@ async function silentRefresh(){
       // 持仓价变，计算器同步更新：只在上下文变化时局部刷新，避免打断用户输入
       const old = CALC_CTX;
       const ctx = calcContext();
-      if(!old || !ctx || old.totalQty!==ctx.totalQty || old.defPrice!==ctx.defPrice){
+      // 成本或默认价变化时整块重绘（重绘才会同步价格输入框的显示值）；
+      // 仅盈亏随行情变动则只局部刷新结果，避免打断用户输入
+      if(!old || !ctx || old.totalQty!==ctx.totalQty
+         || old.snapCost!==ctx.snapCost || old.defPrice!==ctx.defPrice){
         renderCalc();
       }else{
         CALC_CTX = ctx;
         renderCalcResult();
+        renderCalcDateHint();
       }
     }
   }catch(e){ /* 静默失败，不打扰用户 */ }
