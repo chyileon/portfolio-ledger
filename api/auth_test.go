@@ -3,17 +3,14 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
 // OPTIONS 预检：白名单内返回 204 且带 CORS 头；白名单外 403
 func TestAuthMiddleware_Preflight(t *testing.T) {
-	oldTok, oldOrigins := authTok, allowOrigins
-	authTok = "tok"
+	oldOrigins := allowOrigins
 	allowOrigins = map[string]bool{"https://ok.example": true}
-	defer func() { authTok, allowOrigins = oldTok, oldOrigins }()
+	defer func() { allowOrigins = oldOrigins }()
 
 	called := false
 	h := authMiddleware(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +39,6 @@ func TestAuthMiddleware_Preflight(t *testing.T) {
 	w2 := httptest.NewRecorder()
 	r2 := httptest.NewRequest("GET", "/api/v1/trades", nil)
 	r2.Header.Set("Origin", "https://evil.example")
-	r2.Header.Set("Authorization", "Bearer tok")
 	h(w2, r2)
 	if w2.Code != 403 {
 		t.Errorf("非白名单来源应 403，实际 %d", w2.Code)
@@ -55,37 +51,53 @@ func TestAuthMiddleware_Preflight(t *testing.T) {
 	}
 }
 
-// token 文件内容过短时应重新生成
-func TestLoadToken_TooShortRegenerates(t *testing.T) {
-	dir := t.TempDir()
-	old := tokenFile
-	tokenFile = filepath.Join(dir, "token")
-	defer func() { tokenFile = old }()
+// 无凭证必须 401。token 移除后这条防线只剩 WorkBuddy 校验，
+// 不能因为删掉旧通道就整体放行——尤其要确认旧 token 字符串不再有效。
+func TestAuthMiddleware_NoCredentialRejected(t *testing.T) {
+	oldOrigins := allowOrigins
+	allowOrigins = map[string]bool{}
+	defer func() { allowOrigins = oldOrigins }()
 
-	if err := os.WriteFile(tokenFile, []byte("short\n"), 0600); err != nil {
-		t.Fatal(err)
+	h := authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("无凭证不应进入业务处理")
+	})
+	cases := []struct{ name, auth string }{
+		{"无头", ""},
+		{"空 Bearer", "Bearer "},
+		{"旧静态 token", "Bearer 0123456789abcdef0123456789abcdef"},
+		{"错 scheme", "Basic abc"},
 	}
-	tok, err := loadToken()
-	if err != nil {
-		t.Fatalf("loadToken 失败: %v", err)
-	}
-	if len(tok) != 64 {
-		t.Errorf("新 token 应为 64 位十六进制，实际长度 %d", len(tok))
+	for _, c := range cases {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/holdings", nil)
+		if c.auth != "" {
+			r.Header.Set("Authorization", c.auth)
+		}
+		h(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s：应返回 401，实际 %d", c.name, w.Code)
+		}
 	}
 }
 
-// 目录不可写时应返回错误而不是 panic
-func TestLoadToken_WriteError(t *testing.T) {
-	old := tokenFile
-	tokenFile = filepath.Join(t.TempDir(), "no-such-dir", "token")
-	defer func() { tokenFile = old }()
+// 推送接口不做凭证校验（公网到不了该端口），但仍只接受 POST
+func TestPushOnly_RequiresPost(t *testing.T) {
+	h := pushOnly(func(w http.ResponseWriter, r *http.Request) { writeOK(w, nil) })
 
-	if _, err := loadToken(); err == nil {
-		t.Error("目录不存在时应返回错误")
+	w := httptest.NewRecorder()
+	h(w, httptest.NewRequest(http.MethodGet, "/api/v1/push/holdings", nil))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET 应返回 405，实际 %d", w.Code)
+	}
+
+	w2 := httptest.NewRecorder()
+	h(w2, httptest.NewRequest(http.MethodPost, "/api/v1/push/holdings", nil))
+	if w2.Code != http.StatusOK {
+		t.Errorf("POST 应放行，实际 %d", w2.Code)
 	}
 }
 
-// warnAllowOrigins 的两种分支（含 "*" 告警 / 白名单 / 空）都不应 panic
+// warnAllowOrigins 的三种分支（含 "*" 告警 / 白名单 / 空）都不应 panic
 func TestWarnAllowOrigins_Branches(t *testing.T) {
 	old := allowOrigins
 	defer func() { allowOrigins = old }()

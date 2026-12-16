@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -203,11 +204,111 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
+// ensureAccessTable 建审批表并补齐 is_admin 列。
+// 老库是手工建的、没有这一列，直接 ALTER 会报错，故先探测再加。
+func ensureAccessTable() error {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS access_requests (
+		wb_uid       TEXT PRIMARY KEY,
+		display_name TEXT,
+		status       TEXT NOT NULL DEFAULT 'pending',
+		requested_at TEXT DEFAULT (datetime('now')),
+		decided_at   TEXT,
+		decided_by   TEXT,
+		note         TEXT,
+		is_admin     INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		return err
+	}
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_ar_status ON access_requests(status)`)
+
+	// 已有表但缺 is_admin：补列。重复执行会报 duplicate column，忽略即可。
+	var n int
+	row := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('access_requests') WHERE name = 'is_admin'`)
+	if err := row.Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := db.Exec(`ALTER TABLE access_requests ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+		log.Printf("[start] 已为 access_requests 补充 is_admin 列")
+	}
+	return nil
+}
+
+// ---------- 管理员判定 ----------
+//
+// token 移除后，管理员不再由「谁持有那个字符串」决定，而是由数据库标记决定。
+// 首个管理员通过 WB_ADMIN_UIDS 环境变量在启动时写入，否则会出现
+// 「要审批别人必须先判定自己是管理员，但没人被标记为管理员」的死锁。
+
+// adminUIDs 来自 WB_ADMIN_UIDS，逗号分隔。启动时同步进 access_requests.is_admin。
+var adminUIDs = parseUIDList(envOr("WB_ADMIN_UIDS", ""))
+
+func parseUIDList(v string) map[string]bool {
+	m := map[string]bool{}
+	for _, x := range strings.Split(v, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			m[x] = true
+		}
+	}
+	return m
+}
+
+// isAdmin 查数据库里该用户是否为管理员
+func isAdmin(uid string) bool {
+	var n int
+	err := db.QueryRow(`SELECT COALESCE(is_admin,0) FROM access_requests WHERE wb_uid = ?`, uid).Scan(&n)
+	if err != nil {
+		return false
+	}
+	return n == 1
+}
+
+// syncAdmins 启动时把 WB_ADMIN_UIDS 里的人标记为管理员并自动批准。
+// 只增不减：环境变量里移除某人不会撤销其管理员身份（避免误操作锁死自己），
+// 需要撤销时直接改数据库 is_admin。
+func syncAdmins() {
+	if len(adminUIDs) == 0 {
+		log.Printf("[start] WB_ADMIN_UIDS 为空：无预设管理员，审批接口将无人可用")
+		return
+	}
+	for uid := range adminUIDs {
+		_, err := db.Exec(`
+			INSERT INTO access_requests (wb_uid, status, is_admin, decided_at, note)
+			VALUES (?, ?, 1, datetime('now'), 'WB_ADMIN_UIDS 预设')
+			ON CONFLICT(wb_uid) DO UPDATE SET
+				is_admin = 1,
+				status = CASE WHEN access_requests.status = ? THEN access_requests.status ELSE ? END`,
+			uid, statusApproved, statusApproved, statusApproved)
+		if err != nil {
+			log.Printf("[start] 标记管理员失败 uid=%s: %v", uid, err)
+		}
+	}
+	log.Printf("[start] 已确保 %d 个管理员: %s", len(adminUIDs), strings.Join(sortedKeys(adminUIDs), ", "))
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---------- 机器推送（无凭证） ----------
+//
+// 推送接口挂在独立回环端口（WB_PUSH_ADDR），nginx 从不反代它。
+// 云电脑通过 SSH 本地转发访问：ssh -L 8809:127.0.0.1:8809 root@host
+// 安全性来自「公网根本到不了这个端口」，不再需要任何共享密钥。
+
 // resolveIdentity 从请求里解析出调用者身份。
-// 返回值：身份、通道类型（admin/wb）、是否被拒绝、错误说明
+// 唯一通道：WorkBuddy 会话（云服务校验 + 审批表）。
 type authResult struct {
 	Identity *wbIdentity
-	Channel  string // "admin" 静态 token / "wb" WorkBuddy 会话
+	Channel  string // "wb" WorkBuddy 会话 / "machine" 推送脚本
+	IsAdmin  bool   // 管理员标记，来自 access_requests.is_admin
 	Deny     string // 非空则拒绝，值为拒绝原因码
 }
 
@@ -222,15 +323,7 @@ func resolveIdentity(r *http.Request) authResult {
 	}
 	tok := parts[1]
 
-	// 1. 先试管理员静态 token（原有通道，行为完全不变）
-	mu.RLock()
-	want := authTok
-	mu.RUnlock()
-	if subtleCompare(tok, want) {
-		return authResult{Channel: "admin"}
-	}
-
-	// 2. 再试 WorkBuddy 会话
+	// WorkBuddy 会话
 	id, denied := verifyWorkBuddyToken(tok)
 	if id == nil {
 		if denied {
@@ -239,7 +332,7 @@ func resolveIdentity(r *http.Request) authResult {
 		return authResult{Deny: "auth_unavailable"}
 	}
 
-	// 3. 查审批状态
+	// 查审批状态
 	st, err := accessStatus(id.UID)
 	if err != nil {
 		return authResult{Deny: "server_error"}
@@ -254,7 +347,7 @@ func resolveIdentity(r *http.Request) authResult {
 	if st != statusApproved {
 		return authResult{Identity: id, Channel: "wb", Deny: "pending_approval"}
 	}
-	return authResult{Identity: id, Channel: "wb"}
+	return authResult{Identity: id, Channel: "wb", IsAdmin: isAdmin(id.UID)}
 }
 
 // ---------- 审批管理接口（仅管理员） ----------
@@ -405,22 +498,30 @@ func corsOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// adminOnly 要求调用方走的是管理员静态 token 通道
+// adminOnly 要求调用者是 WorkBuddy 管理员（access_requests.is_admin = 1）
 func adminOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// authMiddleware 已放行到这里，重新判定通道类型
-		h := r.Header.Get("Authorization")
-		parts := strings.SplitN(h, " ", 2)
-		if len(parts) != 2 {
-			writeErr(w, 401, "unauthorized", "需要管理员权限")
-			return
-		}
-		mu.RLock()
-		want := authTok
-		mu.RUnlock()
-		if !subtleCompare(parts[1], want) {
+		res := resolveIdentity(r)
+		if res.Deny != "" || res.Identity == nil || !res.IsAdmin {
 			log.Printf("[auth] admin_only_denied ip=%s path=%s", clientIP(r), r.URL.Path)
 			writeErr(w, 403, "admin_only", "仅管理员可操作")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// pushOnly 用于推送接口：不做凭证校验，只做基础防护。
+// 它只挂在 WB_PUSH_ADDR 那个端口上，公网到不了；仍保留方法检查与体积上限，
+// 避免本机进程误操作把库写坏。
+func pushOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeErr(w, 405, "method_not_allowed", "推送接口只接受 POST")
 			return
 		}
 		next(w, r)

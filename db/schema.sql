@@ -141,6 +141,10 @@ CREATE TABLE IF NOT EXISTS access_requests (
     requested_at TEXT DEFAULT (datetime('now')),
     decided_at   TEXT,
     decided_by   TEXT,                       -- 审批人备注
-    note         TEXT                        -- 申请人留言或管理员备注
+    note         TEXT,                       -- 申请人留言或管理员备注
+    is_admin     INTEGER NOT NULL DEFAULT 0  -- 1=管理员。token 移除后管理员身份的唯一来源
 );
 CREATE INDEX IF NOT EXISTS idx_ar_status ON access_requests(status);
+
+-- 管理员标记：token 移除后，管理员身份由本表 is_admin 判定。
+-- 首个管理员用 WB_ADMIN_UIDS 环境变量在启动时写入，避免「没人能审批」的死锁。

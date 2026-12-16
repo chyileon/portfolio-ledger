@@ -1,10 +1,7 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +22,8 @@ import (
 //	WB_DB_PATH, WB_TOKEN_FILE, WB_LISTEN_ADDR
 const (
 	defaultDBPath     = "/root/work/db/portfolio.db"
-	defaultTokenFile  = "/root/work/api/token"
 	defaultListenAddr = "127.0.0.1:8808" // 本地回环，供 Mac 走 SSH 隧道；公网由 nginx 反代
+	defaultPushAddr   = "127.0.0.1:8809" // 推送专用，nginx 不反代此端口
 )
 
 func envOr(name, def string) string {
@@ -37,14 +34,16 @@ func envOr(name, def string) string {
 }
 
 var (
-	db      *sql.DB
-	authTok string
-	mu      sync.RWMutex
+	db *sql.DB
+	mu sync.RWMutex
 
 	// 运行时路径：默认生产路径，可用环境变量覆盖（本地开发）
 	dbPath     = envOr("WB_DB_PATH", defaultDBPath)
-	tokenFile  = envOr("WB_TOKEN_FILE", defaultTokenFile)
 	listenAddr = envOr("WB_LISTEN_ADDR", defaultListenAddr)
+	// pushAddr 是推送接口的独立监听地址。它与业务接口分开端口，
+	// 因此「能不能推送」由网络拓扑决定，而不是靠比对某个共享密钥。
+	// nginx 只反代 listenAddr，从不碰这个端口。
+	pushAddr = envOr("WB_PUSH_ADDR", defaultPushAddr)
 )
 
 // handleStats 的短 TTL 缓存
@@ -55,44 +54,9 @@ var (
 )
 
 // ---------- 认证 ----------
-
-// 读取或生成 Bearer Token
-func loadToken() (string, error) {
-	b, err := os.ReadFile(tokenFile)
-	if err == nil {
-		t := strings.TrimSpace(string(b))
-		if len(t) >= 32 {
-			return t, nil
-		}
-	}
-	// 生成新 token
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	t := hex.EncodeToString(buf)
-	if err := os.WriteFile(tokenFile, []byte(t+"\n"), 0600); err != nil {
-		return "", err
-	}
-	log.Printf("[init] 已生成新 API token，保存于 %s", tokenFile)
-	return t, nil
-}
-
-// 常量时间比较，防时序攻击
-func checkAuth(r *http.Request) bool {
-	h := r.Header.Get("Authorization")
-	if h == "" {
-		return false
-	}
-	parts := strings.SplitN(h, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return false
-	}
-	mu.RLock()
-	want := authTok
-	mu.RUnlock()
-	return subtle.ConstantTimeCompare([]byte(parts[1]), []byte(want)) == 1
-}
+//
+// 已无共享 token。浏览器侧走 WorkBuddy 登录 + 审批；数据推送走 SSH 隧道
+// 直连回环端口（见 WB_PUSH_ADDR），不经过公网，也不需要任何凭证。
 
 type authWriter struct {
 	http.ResponseWriter
@@ -1165,10 +1129,6 @@ func handlePushAccountHoldings(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	var err error
-	authTok, err = loadToken()
-	if err != nil {
-		log.Fatalf("token 初始化失败: %v", err)
-	}
 
 	db, err = sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
@@ -1178,6 +1138,11 @@ func main() {
 	db.SetMaxOpenConns(4)
 	if err := db.Ping(); err != nil {
 		log.Fatalf("数据库连接失败: %v", err)
+	}
+
+	// 审批表与管理员列：老库可能没有 is_admin，这里补上（幂等）
+	if err := ensureAccessTable(); err != nil {
+		log.Fatalf("审批表初始化失败: %v", err)
 	}
 
 	// 分账户持仓表（独立存储，不污染合并快照）
@@ -1207,10 +1172,13 @@ func main() {
 	db.Exec(`CREATE INDEX IF NOT EXISTS idx_ah_snap ON account_holdings(snapshot_at)`)
 	db.Exec(`CREATE INDEX IF NOT EXISTS idx_ah_acct ON account_holdings(account)`)
 
+	// 把 WB_ADMIN_UIDS 里的人标记为管理员，否则审批接口无人可用
+	syncAdmins()
+
 	mux := http.NewServeMux()
 	// 健康检查（无需认证）
 	mux.HandleFunc("/health", handleHealth)
-	// 业务接口（需认证）
+	// 业务接口（需 WorkBuddy 登录 + 管理员审批）
 	mux.HandleFunc("/api/v1/holdings", authMiddleware(handleHoldings))
 	mux.HandleFunc("/api/v1/account", authMiddleware(handleAccount))
 	mux.HandleFunc("/api/v1/liability-history", authMiddleware(handleLiabilityHistory))
@@ -1218,15 +1186,22 @@ func main() {
 	mux.HandleFunc("/api/v1/trades", authMiddleware(handleTrades))
 	mux.HandleFunc("/api/v1/trade-filter-options", authMiddleware(handleTradeFilterOptions))
 	mux.HandleFunc("/api/v1/stats", authMiddleware(handleStats))
-	mux.HandleFunc("/api/v1/push/holdings", authMiddleware(handlePushHoldings))
-	mux.HandleFunc("/api/v1/push/trades", authMiddleware(handlePushTrades))
 	mux.HandleFunc("/api/v1/account-holdings", authMiddleware(handleAccountHoldings))
-	mux.HandleFunc("/api/v1/push/account-holdings", authMiddleware(handlePushAccountHoldings))
 	mux.HandleFunc("/api/v1/tax-lots", authMiddleware(handleTaxLots))
 	// 访问审批：/me 允许待审批用户访问（否则前端读不到状态）；列表与决策仅管理员
 	mux.HandleFunc("/api/v1/access/me", corsOnly(handleAccessMe))
 	mux.HandleFunc("/api/v1/access/list", authMiddleware(adminOnly(handleAccessList)))
 	mux.HandleFunc("/api/v1/access/decide", authMiddleware(adminOnly(handleAccessDecide)))
+
+	// 推送接口单独一个端口：公网到不了，靠 SSH 转发进来。
+	// 拆开的理由：若挂在主端口上，nginx 会把它一并暴露给公网，
+	// 那就只能在应用层靠凭证兜底——正是要移除的东西。
+	pushMux := http.NewServeMux()
+	pushMux.HandleFunc("/api/v1/push/holdings", pushOnly(handlePushHoldings))
+	pushMux.HandleFunc("/api/v1/push/trades", pushOnly(handlePushTrades))
+	pushMux.HandleFunc("/api/v1/push/account-holdings", pushOnly(handlePushAccountHoldings))
+	pushMux.HandleFunc("/health", handleHealth)
+
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           logMiddleware(mux),
@@ -1235,6 +1210,21 @@ func main() {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	pushSrv := &http.Server{
+		Addr:              pushAddr,
+		Handler:           logMiddleware(pushMux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	go func() {
+		log.Printf("[start] 推送端口 %s（仅本机，SSH 隧道进入）", pushAddr)
+		if err := pushSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("推送服务退出: %v", err)
+		}
+	}()
+
 	warnAllowOrigins()
 	log.Printf("[start] API 监听 %s (仅本机，nginx 反代；SSH 隧道亦可用), 数据库 %s", listenAddr, dbPath)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

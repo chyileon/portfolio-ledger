@@ -35,10 +35,11 @@ let accessState = null;      // {status, approved} 审批状态
 let authReady = false;       // 云端鉴权是否已就绪
 
 function getToken(){ return localStorage.getItem(TKEY)||''; }
+// token 输入界面已移除：需要身份时统一走 WorkBuddy 登录门
 function needToken(){
-  $('tokenbar').classList.add('show');
-  $('costLoading').style.display='none';
-  $('dLoading').style.display='none';
+  if (typeof gate === 'function') gate('login');
+  const cl=$('costLoading'); if(cl) cl.style.display='none';
+  const dl=$('dLoading'); if(dl) dl.style.display='none';
 }
 function showErr(m){ $('err').textContent=m; $('err').style.display='block'; }
 function clearErr(){ $('err').style.display='none'; }
@@ -1367,15 +1368,6 @@ function applyBarWidths(root){
 }
 
 // ================= 事件绑定 =================
-$('tokenBtn').onclick=()=>{ $('tokenInput').value=getToken(); $('tokenbar').classList.add('show'); $('tokenInput').focus(); };
-$('tokenCancel').onclick=()=>$('tokenbar').classList.remove('show');
-$('tokenSave').onclick=async ()=>{
-  const v=$('tokenInput').value.trim(); if(!v) return;
-  localStorage.setItem(TKEY,v);
-  $('tokenbar').classList.remove('show');
-  DONE.cost=false; DONE.detail=false;
-  if(CUR==='cost') loadCost();
-};
 $('refreshBtn').onclick=()=>{
   if(CUR==='cost') loadCost();
   else if(CURSTOCK) openStock(CURSTOCK.code, CURSTOCK.name);
@@ -1425,7 +1417,6 @@ $('dReset').onclick=()=>{
   renderDTrades();
   if(CURSTOCK) renderDHold(stockHoldings(CURSTOCK.code));
 };
-$('tokenInput').addEventListener('keydown',e=>{ if(e.key==='Enter') $('tokenSave').click(); });
 
 // ================= 盘中自动刷新 =================
 // 只在 A 股交易时段（工作日 9:15-15:05）自动刷新，30 秒一次；

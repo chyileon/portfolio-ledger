@@ -28,7 +28,8 @@ NGINX_CONF="${DEPLOY_NGINX_CONF:-/etc/nginx/conf.d/wbapi.conf}"
 KEEP="${DEPLOY_KEEP_BACKUPS:-3}"
 
 DEPLOY_BACKEND=1
-DEPLOY_WEB=1
+# 网页已只保留沙箱端，本机不再托管静态页；--web 仅用于 nginx 配置同步
+DEPLOY_WEB=0
 VERIFY=1
 for arg in "$@"; do
   case "$arg" in
@@ -58,13 +59,7 @@ if [ "$DEPLOY_BACKEND" = 1 ]; then
 fi
 
 if [ "$DEPLOY_WEB" = 1 ]; then
-  echo "[deploy] 备份远端静态目录 ..."
-  $SSH "$HOST" "set -e; cp -rp '$WEB_DIR' '$WEB_DIR.bak.$TS'; echo '  备份: $WEB_DIR.bak.$TS'"
-  echo "[deploy] 上传前端文件 ..."
-  for f in app.html app.css app.js; do
-    [ -f "$ROOT/web/$f" ] || { echo "缺少 web/$f" >&2; exit 1; }
-    scp -q -o BatchMode=yes "$ROOT/web/$f" "$HOST:$WEB_DIR/$f"
-  done
+  echo "[deploy] 本机不再托管网页，跳过静态文件上传"
   # nginx 配置同步：只有内容变化才 reload，避免每次发版都动 nginx
   if [ -f "$ROOT/deploy/nginx-wbapi.conf" ]; then
     echo "[deploy] 同步 nginx 配置 ..."

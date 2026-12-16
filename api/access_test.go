@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,18 +9,15 @@ import (
 	"testing"
 )
 
-// setAdminToken 设置管理员 token（测试用）
-func setAdminToken(t *testing.T, tok string) {
+// setAdminUID 把某用户标记为管理员（token 移除后管理员唯一来源）
+func setAdminUID(t *testing.T, uid string) {
 	t.Helper()
-	mu.Lock()
-	old := authTok
-	authTok = tok
-	mu.Unlock()
-	t.Cleanup(func() {
-		mu.Lock()
-		authTok = old
-		mu.Unlock()
-	})
+	if _, err := db.Exec(`INSERT INTO access_requests (wb_uid, status, is_admin)
+		VALUES (?, ?, 1)
+		ON CONFLICT(wb_uid) DO UPDATE SET is_admin = 1, status = excluded.status`,
+		uid, statusApproved); err != nil {
+		t.Fatalf("设置管理员失败: %v", err)
+	}
 }
 
 // stubIdServer 用假云服务替换身份校验端点
@@ -85,18 +83,19 @@ func TestEnsureAccessRequestKeepsDecidedStatus(t *testing.T) {
 	}
 }
 
-func TestResolveIdentityAdminToken(t *testing.T) {
+// 旧的静态 token 已彻底失效：它在任何情况下都不应被当作有效凭证
+func TestResolveIdentityOldStaticTokenRejected(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-secret-token-1234567890abcdef")
+	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		w.Write([]byte(`{"error":"invalid_grant"}`))
+	})
 
 	r := httptest.NewRequest("GET", "/api/v1/holdings", nil)
 	r.Header.Set("Authorization", "Bearer admin-secret-token-1234567890abcdef")
 	res := resolveIdentity(r)
-	if res.Deny != "" {
-		t.Errorf("管理员 token 应放行，得到拒绝原因 %q", res.Deny)
-	}
-	if res.Channel != "admin" {
-		t.Errorf("通道应为 admin，得到 %q", res.Channel)
+	if res.Deny == "" {
+		t.Error("旧静态 token 不应被接受")
 	}
 }
 
@@ -121,7 +120,6 @@ func TestResolveIdentityBadScheme(t *testing.T) {
 
 func TestResolveIdentityWBApproved(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 	db.Exec(`INSERT INTO access_requests (wb_uid, status) VALUES ('uid-ok','approved')`)
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +148,6 @@ func TestResolveIdentityWBApproved(t *testing.T) {
 
 func TestResolveIdentityWBPending(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 	db.Exec(`INSERT INTO access_requests (wb_uid, status) VALUES ('uid-pending','pending')`)
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +164,6 @@ func TestResolveIdentityWBPending(t *testing.T) {
 
 func TestResolveIdentityWBFirstVisitAutoRegisters(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"sub": "uid-new", "name": "新人"})
@@ -187,7 +183,6 @@ func TestResolveIdentityWBFirstVisitAutoRegisters(t *testing.T) {
 
 func TestResolveIdentityWBRevoked(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 	db.Exec(`INSERT INTO access_requests (wb_uid, status) VALUES ('uid-rev','revoked')`)
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +199,6 @@ func TestResolveIdentityWBRevoked(t *testing.T) {
 
 func TestResolveIdentityWBInvalidToken(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
@@ -221,7 +215,6 @@ func TestResolveIdentityWBInvalidToken(t *testing.T) {
 
 func TestResolveIdentityWBCloudDown(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
@@ -237,7 +230,6 @@ func TestResolveIdentityWBCloudDown(t *testing.T) {
 
 func TestAuthMiddlewarePendingApprovalReturns403(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
 	db.Exec(`INSERT INTO access_requests (wb_uid, status) VALUES ('uid-p2','pending')`)
 
 	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -260,15 +252,19 @@ func TestAuthMiddlewarePendingApprovalReturns403(t *testing.T) {
 	}
 }
 
-func TestAdminOnlyRejectsWBChannel(t *testing.T) {
+// 已批准但不是管理员的用户，仍不能调审批接口
+func TestAdminOnlyRejectsNonAdminUser(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
+	db.Exec(`INSERT INTO access_requests (wb_uid, status, is_admin) VALUES ('uid-plain','approved',0)`)
+	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"sub": "uid-plain", "name": "普通人"})
+	})
 
 	called := false
 	h := adminOnly(func(w http.ResponseWriter, r *http.Request) { called = true })
 
 	r := httptest.NewRequest("GET", "/api/v1/access/list", nil)
-	r.Header.Set("Authorization", "Bearer some-wb-token")
+	r.Header.Set("Authorization", "Bearer tok-plain")
 	w := httptest.NewRecorder()
 	h(w, r)
 
@@ -278,14 +274,18 @@ func TestAdminOnlyRejectsWBChannel(t *testing.T) {
 	wantStatus(t, w, 403)
 }
 
+// 数据库标记为管理员的用户可通过
 func TestAdminOnlyAllowsAdmin(t *testing.T) {
 	setupTestDB(t)
-	setAdminToken(t, "admin-token-xyz")
+	setAdminUID(t, "uid-boss")
+	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"sub": "uid-boss", "name": "站长"})
+	})
 
 	called := false
 	h := adminOnly(func(w http.ResponseWriter, r *http.Request) { called = true })
 	r := httptest.NewRequest("GET", "/api/v1/access/list", nil)
-	r.Header.Set("Authorization", "Bearer admin-token-xyz")
+	r.Header.Set("Authorization", "Bearer tok-boss")
 	w := httptest.NewRecorder()
 	h(w, r)
 
@@ -538,5 +538,71 @@ func TestVerifyTokenBodyWithoutIDIsUnavailable(t *testing.T) {
 	}
 	if denied {
 		t.Error("解析失败是服务端问题，不应判定为 token 无效")
+	}
+}
+
+// ensureAccessTable 对老库（无 is_admin）必须能平滑补列，否则升级后审批全挂
+func TestEnsureAccessTableMigratesIsAdmin(t *testing.T) {
+	old := db
+	defer func() { db = old }()
+	conn, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db = conn
+	defer conn.Close()
+
+	// 模拟老库：没有 is_admin
+	if _, err := conn.Exec(`CREATE TABLE access_requests (
+		wb_uid TEXT PRIMARY KEY, display_name TEXT,
+		status TEXT NOT NULL DEFAULT 'pending', requested_at TEXT,
+		decided_at TEXT, decided_by TEXT, note TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO access_requests (wb_uid, status) VALUES ('old-user','approved')`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureAccessTable(); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	var n int
+	if err := conn.QueryRow(`SELECT is_admin FROM access_requests WHERE wb_uid='old-user'`).Scan(&n); err != nil {
+		t.Fatalf("is_admin 列不存在: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("老用户应默认非管理员，得到 %d", n)
+	}
+	// 幂等：重复执行不应报错
+	if err := ensureAccessTable(); err != nil {
+		t.Errorf("重复执行应幂等: %v", err)
+	}
+}
+
+// WB_ADMIN_UIDS 里的人启动后被标记为管理员并自动批准
+func TestSyncAdminsMarksApproved(t *testing.T) {
+	setupTestDB(t)
+	old := adminUIDs
+	adminUIDs = map[string]bool{"boss": true}
+	defer func() { adminUIDs = old }()
+
+	syncAdmins()
+	if !isAdmin("boss") {
+		t.Error("boss 应成为管理员")
+	}
+	if st, _ := accessStatus("boss"); st != statusApproved {
+		t.Errorf("管理员应自动获批，实际 %q", st)
+	}
+}
+
+// 非管理员 / 不存在的用户必须是 false
+func TestIsAdminNegative(t *testing.T) {
+	setupTestDB(t)
+	if isAdmin("nobody") {
+		t.Error("不存在的用户不应是管理员")
+	}
+	db.Exec(`INSERT INTO access_requests (wb_uid, status, is_admin) VALUES ('plain','approved',0)`)
+	if isAdmin("plain") {
+		t.Error("is_admin=0 不应是管理员")
 	}
 }

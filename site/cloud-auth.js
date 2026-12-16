@@ -203,25 +203,16 @@ function renderUserChip(detail){
 
 // ================= 启动 =================
 (async function main(){
-  // 云端模式：先过登录与审批门
-  if (CLOUD_CFG) {
-    const handled = await bootstrapCloud();
-    if (handled) {
-      authReady = true;
-      if (cloudSession && accessState && accessState.approved) renderUserChip(accessState);
-      return;
-    }
+  // 身份唯一来源：WorkBuddy 登录 + 管理员审批。
+  // 共享 token 已移除，不再有「本机 token 模式」这一回退路径。
+  const handled = await bootstrapCloud();
+  if (handled) {
+    authReady = true;
+    if (cloudSession && accessState && accessState.approved) renderUserChip(accessState);
+    return;
   }
-  // 本机 token 模式：原有逻辑不变
-  if(!getToken()){ needToken(); return; }
-  const code = urlCode();
-  await loadCost();
-  startAutoRefresh();
-  if(code && DONE.cost){
-    const h = RAW.find(x=>x.code===code);
-    history.replaceState({code}, '', '?code=' + encodeURIComponent(code));
-    openStock(code, h ? h.name : code, true);
-  }else{
-    history.replaceState({code:''}, '', location.pathname);
-  }
+  // 云配置缺失或 SDK 未加载：只能停在登录门，不能退回任何免认证状态
+  console.error('[cloud] 云客户端未就绪，无法鉴权');
+  gate('login');
+  gateError('身份服务未就绪，请刷新页面或联系管理员。');
 })();

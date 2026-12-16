@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -174,121 +173,6 @@ func TestHandleHealth(t *testing.T) {
 	// 不应泄露业务数据
 	if _, has := m["holdings"]; has {
 		t.Error("health 不应包含持仓数据")
-	}
-}
-
-func TestLoadToken_GenerateAndReuse(t *testing.T) {
-	dir := t.TempDir()
-	f := filepath.Join(dir, "token")
-	old := tokenFile
-	tokenFile = f
-	defer func() { tokenFile = old }()
-
-	tok1, err := loadToken()
-	if err != nil {
-		t.Fatalf("首次生成 token 失败: %v", err)
-	}
-	if len(tok1) < 32 {
-		t.Errorf("token 太短: %d", len(tok1))
-	}
-	// 文件权限应为 600
-	fi, err := os.Stat(f)
-	if err != nil {
-		t.Fatalf("token 文件未创建: %v", err)
-	}
-	if fi.Mode().Perm() != 0600 {
-		t.Errorf("token 权限 = %v, 期望 600", fi.Mode().Perm())
-	}
-	// 再读一次应一致
-	tok2, err := loadToken()
-	if err != nil {
-		t.Fatalf("复用 token 失败: %v", err)
-	}
-	if tok1 != tok2 {
-		t.Error("已存在的 token 应被复用，不该重新生成")
-	}
-}
-
-func TestLoadToken_ExistingFile(t *testing.T) {
-	dir := t.TempDir()
-	f := filepath.Join(dir, "token")
-	// 实现要求 token 至少 32 字符，短于此会重新生成
-	preset := "  preset-token-0123456789abcdef0123456789  \n"
-	if err := os.WriteFile(f, []byte(preset), 0600); err != nil {
-		t.Fatal(err)
-	}
-	old := tokenFile
-	tokenFile = f
-	defer func() { tokenFile = old }()
-
-	tok, err := loadToken()
-	if err != nil {
-		t.Fatalf("读取已有 token 失败: %v", err)
-	}
-	if tok != "preset-token-0123456789abcdef0123456789" {
-		t.Errorf("应 TrimSpace 返回预设 token，得到 %q", tok)
-	}
-}
-
-func TestCheckAuth(t *testing.T) {
-	old := authTok
-	authTok = "secret123"
-	defer func() { authTok = old }()
-
-	// 正确 token
-	r := httptest.NewRequest("GET", "/", nil)
-	r.Header.Set("Authorization", "Bearer secret123")
-	if !checkAuth(r) {
-		t.Error("正确 token 应通过")
-	}
-	// 错误 token
-	r2 := httptest.NewRequest("GET", "/", nil)
-	r2.Header.Set("Authorization", "Bearer wrong")
-	if checkAuth(r2) {
-		t.Error("错误 token 不应通过")
-	}
-	// 缺少 header
-	r3 := httptest.NewRequest("GET", "/", nil)
-	if checkAuth(r3) {
-		t.Error("无 Authorization 不应通过")
-	}
-	// 格式错误
-	r4 := httptest.NewRequest("GET", "/", nil)
-	r4.Header.Set("Authorization", "secret123")
-	if checkAuth(r4) {
-		t.Error("缺少 Bearer 前缀不应通过")
-	}
-}
-
-func TestAuthMiddleware(t *testing.T) {
-	old := authTok
-	authTok = "tok"
-	defer func() { authTok = old }()
-
-	hit := false
-	h := authMiddleware(func(w http.ResponseWriter, r *http.Request) {
-		hit = true
-		writeOK(w, nil)
-	})
-
-	// 无 token → 401
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/", nil)
-	h(w, r)
-	if w.Code != 401 {
-		t.Errorf("无 token 应 401, 得到 %d", w.Code)
-	}
-	if hit {
-		t.Error("未认证不应进入 handler")
-	}
-
-	// 有 token → 通过
-	w2 := httptest.NewRecorder()
-	r2 := httptest.NewRequest("GET", "/", nil)
-	r2.Header.Set("Authorization", "Bearer tok")
-	h(w2, r2)
-	if w2.Code != 200 || !hit {
-		t.Errorf("有 token 应通过, 状态码 %d, hit=%v", w2.Code, hit)
 	}
 }
 

@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS quotes_daily (code TEXT NOT NULL, date TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS access_requests (
     wb_uid TEXT PRIMARY KEY, display_name TEXT,
     status TEXT NOT NULL DEFAULT 'pending', requested_at TEXT, decided_at TEXT,
-    decided_by TEXT, note TEXT);
+    decided_by TEXT, note TEXT, is_admin INTEGER NOT NULL DEFAULT 0);
 `
 
 // setupTestDB 建一个独立的内存库并替换全局 db，测试结束后还原。
