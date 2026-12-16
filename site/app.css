@@ -204,3 +204,18 @@ tr.dhold.on .pick{opacity:1;color:var(--brand);font-weight:600}
 .tax-mini th,.tax-mini td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line)}
 .tax-mini th{background:#fafbfc;color:var(--sub);font-weight:600}
 .tax-mini tr:last-child td{border-bottom:0}
+
+/* ===== 登录 / 审批闸门 ===== */
+.authgate{display:flex;justify-content:center;padding:48px 16px}
+.authgate.hidden{display:none}
+.gate-card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);padding:36px 32px;max-width:460px;width:100%;text-align:center}
+.gate-title{font-size:18px;font-weight:600;margin-bottom:10px}
+.gate-desc{color:var(--sub);font-size:13.5px;line-height:1.75;margin-bottom:22px}
+.gate-btn{display:block;width:100%;margin-bottom:10px;padding:10px 0}
+.gate-err{display:none;color:var(--up);font-size:12.5px;margin-top:12px;line-height:1.6;text-align:left}
+.gated{display:none !important}
+.userchip{font-size:12.5px;color:var(--brand);background:var(--brand-bg);
+  padding:5px 11px;border-radius:14px;cursor:pointer;border:1px solid transparent;transition:.15s}
+.userchip:hover{border-color:var(--brand)}
+.userchip.hidden{display:none}

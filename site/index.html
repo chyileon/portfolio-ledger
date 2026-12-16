@@ -3,6 +3,8 @@
 <head>
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <meta name="wb-api-base" content="https://chyileon.cloud-ip.cc">
+<meta name="wb-cloud-config" content='{"endpoint":"https://portfolio-ledger-19797.app.workbuddy.host","publishableKey":"wbpk_0WknzpjA7isXICcAq93on4_39BSAQoYX1EVIh9JjjiItS2HI2HgSki8","oauthRelayBaseUrl":"https://www.workbuddy.cn/v2/as/genie-baas/oauth"}'>
+<script>window.__WB_CLOUD_MODE__ = true;</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>持仓管理与交易记录</title>
@@ -14,9 +16,13 @@
     <h1 id="pageTitle">📊 持仓成本</h1>
     <span class="stamp" id="stamp"></span>
     <span class="spacer"></span>
+    <span class="userchip hidden" id="userChip"></span>
     <button class="btn" id="tokenBtn">设置 Token</button>
     <button class="btn" id="refreshBtn">刷新</button>
   </header>
+
+  <!-- 登录 / 审批闸门：未通过时不渲染业务内容 -->
+  <div class="authgate hidden" id="authGate"></div>
 
   <div class="viewtabs" id="viewtabs">
     <div class="viewtab active" data-v="cost" id="tabCost">持仓成本</div>
@@ -103,6 +109,8 @@
   </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
 <script src="app.js"></script>
+<script src="cloud-auth.js"></script>
 </body>
 </html>

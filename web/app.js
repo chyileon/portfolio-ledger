@@ -20,6 +20,20 @@ let CUR = 'cost';
 const DONE = {cost:false, detail:false};
 
 // ===== 鉴权 =====
+// 两种身份来源，优先级：WorkBuddy 云端会话 > 本机静态 token。
+//  - 云端会话：仅在页面存在 wb-cloud 配置时启用（沙箱发布版），拿 cloud.auth.getAccessToken()
+//  - 静态 token：生产同源版继续用手工粘贴的 token，行为与原来完全一致
+const CLOUD_CFG = (() => {
+  const m = document.querySelector('meta[name="wb-cloud-config"]');
+  if (!m) return null;
+  try { return JSON.parse(m.content); } catch (e) { return null; }
+})();
+
+let cloudClient = null;      // WorkBuddyCloud 客户端实例
+let cloudSession = null;     // 当前会话（null = 未登录）
+let accessState = null;      // {status, approved} 审批状态
+let authReady = false;       // 云端鉴权是否已就绪
+
 function getToken(){ return localStorage.getItem(TKEY)||''; }
 function needToken(){
   $('tokenbar').classList.add('show');
@@ -29,15 +43,42 @@ function needToken(){
 function showErr(m){ $('err').textContent=m; $('err').style.display='block'; }
 function clearErr(){ $('err').style.display='none'; }
 
+// 取当前可用的 Bearer token：优先云端会话
+async function currentToken(){
+  if (cloudClient) {
+    if (!cloudSession) return '';
+    try { return (await cloudClient.auth.getAccessToken()) || ''; } catch (e) { return ''; }
+  }
+  return getToken();
+}
+
 async function fetchJSON(url){
-  const resp = await fetch(url, {headers:{'Authorization':'Bearer '+getToken()}});
-  if(resp.status===401){ localStorage.removeItem(TKEY); throw new Error('AUTH'); }
+  const tok = await currentToken();
+  if (!tok) { throw new Error(cloudClient ? 'LOGIN' : 'AUTH'); }
+  const resp = await fetch(url, {headers:{'Authorization':'Bearer '+tok}});
+  if(resp.status===401){
+    if (cloudClient) { cloudSession = null; throw new Error('LOGIN'); }
+    localStorage.removeItem(TKEY);
+    throw new Error('AUTH');
+  }
+  if(resp.status===403){
+    // 区分「来源未授权」与「待审批」
+    let code = '';
+    try { code = (await resp.clone().json()).code || ''; } catch(e){}
+    if (code === 'pending_approval') throw new Error('PENDING');
+    throw new Error('HTTP 403 '+(await resp.text()).slice(0,140));
+  }
+  if(resp.status===503){
+    throw new Error('身份服务暂时不可用，请稍后重试。');
+  }
   if(!resp.ok) throw new Error('HTTP '+resp.status+' '+(await resp.text()).slice(0,140));
   const j = await resp.json();
   return j.data || j;
 }
 function handleAuth(e){
   if(e.message==='AUTH'){ needToken(); showErr('Token 无效或已过期，请重新输入。'); return true; }
+  if(e.message==='LOGIN'){ gate('login'); return true; }
+  if(e.message==='PENDING'){ gate('pending'); return true; }
   return false;
 }
 
@@ -1437,7 +1478,10 @@ function startAutoRefresh(){
 document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) silentRefresh(); });
 
 // ================= 启动 =================
+// 若页面引入了 cloud-auth.js（沙箱发布版），由它接管启动（登录 + 审批门）。
+// 生产同源版没有该文件，走下面原有的启动路径，行为完全不变。
 (async function main(){
+  if (typeof window.__WB_CLOUD_MODE__ !== 'undefined' && window.__WB_CLOUD_MODE__) return;
   if(!getToken()){ needToken(); return; }
   // 支持 ?code=600519 直接打开某只股票详情（可刷新、可分享链接）
   const code = urlCode();

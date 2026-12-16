@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS holdings_snapshot (id INTEGER PRIMARY KEY AUTOINCREME
 CREATE TABLE IF NOT EXISTS quotes_daily (code TEXT NOT NULL, date TEXT NOT NULL,
     open REAL DEFAULT 0, high REAL DEFAULT 0, low REAL DEFAULT 0, close REAL DEFAULT 0,
     volume REAL DEFAULT 0, PRIMARY KEY (code, date));
+
+CREATE TABLE IF NOT EXISTS access_requests (
+    wb_uid TEXT PRIMARY KEY, display_name TEXT,
+    status TEXT NOT NULL DEFAULT 'pending', requested_at TEXT, decided_at TEXT,
+    decided_by TEXT, note TEXT);
 `
 
 // setupTestDB 建一个独立的内存库并替换全局 db，测试结束后还原。

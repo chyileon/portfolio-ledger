@@ -215,12 +215,28 @@ func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if !checkAuth(r) {
+		// 两条通道：管理员静态 token，或「WorkBuddy 登录 + 审批通过」的会话
+		res := resolveIdentity(r)
+		switch res.Deny {
+		case "":
+			next(w, r)
+		case "pending_approval":
+			uid := ""
+			if res.Identity != nil {
+				uid = res.Identity.UID
+			}
+			log.Printf("[auth] pending_approval ip=%s uid=%s path=%s", clientIP(r), uid, r.URL.Path)
+			writeErr(w, 403, "pending_approval", "访问申请待管理员审批")
+		case "auth_unavailable":
+			log.Printf("[auth] auth_unavailable ip=%s path=%s", clientIP(r), r.URL.Path)
+			writeErr(w, 503, "auth_unavailable", "身份服务暂时不可用，请稍后重试")
+		case "server_error":
+			log.Printf("[auth] server_error ip=%s path=%s", clientIP(r), r.URL.Path)
+			writeErr(w, 500, "server_error", "服务内部错误")
+		default:
 			log.Printf("[auth] unauthorized ip=%s path=%s", clientIP(r), r.URL.Path)
-			writeErr(w, 401, "unauthorized", "需要有效的 Bearer token")
-			return
+			writeErr(w, 401, "unauthorized", "需要有效的 Bearer token 或已登录的 WorkBuddy 账号")
 		}
-		next(w, r)
 	}
 }
 
@@ -1207,6 +1223,10 @@ func main() {
 	mux.HandleFunc("/api/v1/account-holdings", authMiddleware(handleAccountHoldings))
 	mux.HandleFunc("/api/v1/push/account-holdings", authMiddleware(handlePushAccountHoldings))
 	mux.HandleFunc("/api/v1/tax-lots", authMiddleware(handleTaxLots))
+	// 访问审批：/me 允许待审批用户访问（否则前端读不到状态）；列表与决策仅管理员
+	mux.HandleFunc("/api/v1/access/me", corsOnly(handleAccessMe))
+	mux.HandleFunc("/api/v1/access/list", authMiddleware(adminOnly(handleAccessList)))
+	mux.HandleFunc("/api/v1/access/decide", authMiddleware(adminOnly(handleAccessDecide)))
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           logMiddleware(mux),

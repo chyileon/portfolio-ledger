@@ -132,3 +132,15 @@ CREATE TABLE IF NOT EXISTS liability_daily (
     updated_at      TEXT,
     PRIMARY KEY (trade_date, account_id)
 );
+
+-- 访问审批表：WorkBuddy 登录用户需管理员批准后才能访问数据
+CREATE TABLE IF NOT EXISTS access_requests (
+    wb_uid       TEXT PRIMARY KEY,           -- WorkBuddy 用户唯一标识
+    display_name TEXT,                       -- 昵称快照，便于管理员辨认
+    status       TEXT NOT NULL DEFAULT 'pending',  -- pending / approved / rejected / revoked
+    requested_at TEXT DEFAULT (datetime('now')),
+    decided_at   TEXT,
+    decided_by   TEXT,                       -- 审批人备注
+    note         TEXT                        -- 申请人留言或管理员备注
+);
+CREATE INDEX IF NOT EXISTS idx_ar_status ON access_requests(status);
