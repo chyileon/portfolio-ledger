@@ -19,6 +19,7 @@
 - **nginx**：终止 TLS（Let's Encrypt，acme.sh 自动续期）、托管 `web/` 静态页、统一安全响应头（HSTS / CSP 无 inline 放行 / X-Frame-Options 等）、access log 记录状态码。
 - **Go 后端**：只监听本机回环，处理鉴权、持仓/交易/统计/红利税/利息计算、实时行情（腾讯接口，10s 缓存）。
 - **鉴权**：`Authorization: Bearer <token>`，token 为 256 bit 随机值存于服务端（不入库，gitignore 已排除）。仅 `/health` 免鉴权。公网同源，未配 `WB_ALLOW_ORIGINS` 时拒绝一切跨域。
+- **跨域白名单**：`WB_ALLOW_ORIGINS` 逗号分隔，支持精确项与后缀通配 `https://*.example.com`（仅 https、至少一级子域，裸域名需另写精确项）。生产当前放行 `https://*.app.workbuddy.host`，供 WorkBuddy 发布沙箱里的静态站访问；配置在 `/etc/systemd/system/wbapi.service.d/cors.conf`。
 
 ## 目录结构
 
@@ -121,3 +122,20 @@ WB_LISTEN_ADDR=127.0.0.1:8808 \
 证书由 acme.sh（TLS-ALPN-01）签发并部署到 `/etc/nginx/ssl/chyileon.cloud-ip.cc/`，续期钩子会短暂停 nginx 并 reload。详见 `docs/`。
 
 > 前端已于 2026-12-14 完成前后端分离：样式、脚本全部外置，CSP 不含 `unsafe-inline`。改动页面时分别编辑 `web/app.css` / `web/app.js` / `web/app.html`。
+
+## 静态发布（WorkBuddy 沙箱）
+
+`site/` 是给 WorkBuddy「发布为应用」用的纯静态目录：`index.html` 由 `web/app.html` 生成，多一行
+`<meta name="wb-api-base" content="https://chyileon.cloud-ip.cc">` 指向远程后端，`/app.js`、`/app.css`
+改成相对路径，并从 `web/` 同步两个文件。`app.js` 里 `API_BASE` 读该 meta：留空走同源相对路径（生产 nginx），
+填了就打远程后端（跨域，依赖上面的白名单）。
+
+线上：`https://portfolio-ledger-19797.app.workbuddy.host`
+
+改了 `web/` 之后同步 `site/`：
+
+```sh
+sed -e 's#/app.js#app.js#g' -e 's#/app.css#app.css#g' web/app.html > /tmp/site-index.html
+# 再手工在 <head> 补上 analytics 脚本与 wb-api-base meta（见 site/index.html 现状）
+cp web/app.js web/app.css site/
+```
