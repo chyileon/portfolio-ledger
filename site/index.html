@@ -1,110 +1,110 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
-<head>
+<html lang="zh-CN" data-page-node-id="UEekDsWgqZKCvPAFeYCUKT">
+<head data-page-node-id="4qenStI7uLDEcIGUJNVZYL">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
-<meta name="wb-api-base" content="https://chyileon.cloud-ip.cc">
-<meta name="wb-cloud-config" content='{"endpoint":"https://portfolio-ledger-19797.app.workbuddy.host","publishableKey":"wbpk_0WknzpjA7isXICcAq93on4_39BSAQoYX1EVIh9JjjiItS2HI2HgSki8","oauthRelayBaseUrl":"https://www.workbuddy.cn/v2/as/genie-baas/oauth"}'>
+<meta name="wb-api-base" content="https://chyileon.cloud-ip.cc" data-page-node-id="ekwVeBsHkVE2y39STj2OUX">
+<meta name="wb-cloud-config" content='{"endpoint":"https://portfolio-ledger-19797.app.workbuddy.host","publishableKey":"wbpk_0WknzpjA7isXICcAq93on4_39BSAQoYX1EVIh9JjjiItS2HI2HgSki8","oauthRelayBaseUrl":"https://www.workbuddy.cn/v2/as/genie-baas/oauth"}' data-page-node-id="D0Xek22hlpnvtc2DbSQUz2">
 <script>window.__WB_CLOUD_MODE__ = true;</script>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta charset="UTF-8" data-page-node-id="6I0KO501QwvCD6GFTmmWte">
+<meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="UGqHpkofPB2ndD8XrY7RLh">
 <title>持仓管理与交易记录</title>
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css" data-page-node-id="1Y13fZFHgzeJAOLf9YIiMD">
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <h1 id="pageTitle">📊 持仓成本</h1>
-    <span class="stamp" id="stamp"></span>
-    <span class="spacer"></span>
-    <span class="userchip hidden" id="userChip"></span>
-    <button class="btn" id="tokenBtn">设置 Token</button>
-    <button class="btn" id="refreshBtn">刷新</button>
+<body data-page-node-id="SUpPl2kflkJxmsYYJLZjKI">
+<div class="wrap" data-page-node-id="0dvca1NbNeANiBSRTDQO3w">
+  <header data-page-node-id="60xJWgiMEmepqYsSTUg9nF">
+    <h1 id="pageTitle" data-page-node-id="fFJCTpSeJCZ4ZWxIaUlVZG">📊 持仓成本</h1>
+    <span class="stamp" id="stamp" data-page-node-id="KUxhyRixyrVWE2ICuDgNYs"></span>
+    <span class="spacer" data-page-node-id="ljpXasIqhjWDCDO0j14kv0"></span>
+    <span class="userchip hidden" id="userChip" data-page-node-id="xRjhV1R2xQzav8fFIiB73t"></span>
+    <button class="btn" id="tokenBtn" data-page-node-id="sPB4yknkw23laxdCoQ6ZlV">设置 Token</button>
+    <button class="btn" id="refreshBtn" data-page-node-id="dEYyOP0xNGw0BT2nerlKcH">刷新</button>
   </header>
 
   <!-- 登录 / 审批闸门：未通过时不渲染业务内容 -->
-  <div class="authgate hidden" id="authGate"></div>
+  <div class="authgate hidden" id="authGate" data-page-node-id="xoGNsecCs3XuqiXodkfCcC"></div>
 
-  <div class="viewtabs" id="viewtabs">
-    <div class="viewtab active" data-v="cost" id="tabCost">持仓成本</div>
-    <div class="viewtab hidden" data-v="detail" id="tabStock">股票详情</div>
+  <div class="viewtabs" id="viewtabs" data-page-node-id="qF41c5c4XobR40zhw8A72g">
+    <div class="viewtab active" data-v="cost" id="tabCost" data-page-node-id="4gMJsI6xcNimsslOW3LAjD">持仓成本</div>
+    <div class="viewtab hidden" data-v="detail" id="tabStock" data-page-node-id="KsTPt9ptkAywmCobMsUtJc">股票详情</div>
   </div>
 
-  <div class="tokenbar" id="tokenbar">
-    <label>API Token</label>
-    <input type="password" id="tokenInput" placeholder="粘贴 Bearer token（仅存本机浏览器）">
-    <button class="btn btn-primary" id="tokenSave">保存</button>
-    <button class="btn" id="tokenCancel">取消</button>
+  <div class="tokenbar" id="tokenbar" data-page-node-id="y7x1XrHYgUHmXvZWvenW6O">
+    <label data-page-node-id="S5gIOxd0VDLt0Mj8tPXYYa">API Token</label>
+    <input type="password" id="tokenInput" placeholder="粘贴 Bearer token（仅存本机浏览器）" data-page-node-id="Z45lNBtXccAdXVTEWynSNp">
+    <button class="btn btn-primary" id="tokenSave" data-page-node-id="g6hXuvGXq5VHWdcsHkmRaM">保存</button>
+    <button class="btn" id="tokenCancel" data-page-node-id="qzg5eXwPfXNpVHpH9tyY6o">取消</button>
   </div>
 
-  <div class="err hidden" id="err"></div>
+  <div class="err hidden" id="err" data-page-node-id="FOkqxItoH8rKWjeeNgiaGH"></div>
 
   <!-- ============ 视图一：持仓成本 ============ -->
-  <div id="viewCost">
-    <div class="loading" id="costLoading">正在加载持仓数据…</div>
-    <div id="costContent" class="hidden">
-      <div class="cards" id="costCards"></div>
-      <div class="tabs" id="costTabs">
-        <span class="spacer"></span>
-        <input class="search" id="costSearch" placeholder="搜索代码 / 名称">
+  <div id="viewCost" data-page-node-id="wGnlOIIXE2dyimiNXXbV3Y">
+    <div class="loading" id="costLoading" data-page-node-id="vwWRIg728LPNvtQtbjQNlr">正在加载持仓数据…</div>
+    <div id="costContent" class="hidden" data-page-node-id="MNPyJlPbWpweJfT3AgxDK5">
+      <div class="cards" id="costCards" data-page-node-id="MBiHJ7QW1zobIvCt9VHOYo"></div>
+      <div class="tabs" id="costTabs" data-page-node-id="vH9XU0EUvTo882Zc5EooGi">
+        <span class="spacer" data-page-node-id="bXg2MIywpw5IofcyA2EUd8"></span>
+        <input class="search" id="costSearch" placeholder="搜索代码 / 名称" data-page-node-id="u6VjHiwqLAQAOwyZjnUmkO">
       </div>
-      <div id="costTables"></div>
+      <div id="costTables" data-page-node-id="NGmmsANpytBXlVdASEjB1x"></div>
     </div>
   </div>
 
   <!-- ============ 视图二：单只股票详情 ============ -->
-  <div id="viewDetail" class="hidden">
-    <div class="dhead">
-      <button class="btn" id="backBtn">← 返回持仓</button>
-      <div class="dtitle">
-        <span class="dname" id="dName">—</span>
-        <span class="dcode" id="dCode"></span>
-        <span id="dAcctTags"></span>
+  <div id="viewDetail" class="hidden" data-page-node-id="cTUKCbc2TU4iBlUN5gx4G5">
+    <div class="dhead" data-page-node-id="0qOJPyQgveZsCE5wbgEIRl">
+      <button class="btn" id="backBtn" data-page-node-id="Z0eb7WV4WZaaMcg4C8jlCX">← 返回持仓</button>
+      <div class="dtitle" data-page-node-id="mGDU9TSOWDzXg8i88bE4ge">
+        <span class="dname" id="dName" data-page-node-id="wUDG9H3sWmQTaZDDbnY58L">—</span>
+        <span class="dcode" id="dCode" data-page-node-id="DD3js4H0wpBpYYjIEAceni"></span>
+        <span id="dAcctTags" data-page-node-id="zFQyFJbOnevIxPdc8RoZeB"></span>
       </div>
-      <span class="spacer"></span>
-      <span class="stamp" id="dStamp"></span>
+      <span class="spacer" data-page-node-id="SSvDgw1m8NhBC7753J2M0S"></span>
+      <span class="stamp" id="dStamp" data-page-node-id="spaBnf5f5LgG9niDut6Ztu"></span>
     </div>
 
-    <div class="loading" id="dLoading">正在加载…</div>
-    <div id="dContent" class="hidden">
-      <div class="cards dense" id="dCards"></div>
+    <div class="loading" id="dLoading" data-page-node-id="DbE9UEgjjMtF9a0bNyn61u">正在加载…</div>
+    <div id="dContent" class="hidden" data-page-node-id="os7GrH2yU6p74zz83PnKjN">
+      <div class="cards dense" id="dCards" data-page-node-id="hDqS6llhsdMX7datO7Xawh"></div>
 
-      <div id="dTaxBox"></div>
+      <div id="dTaxBox" data-page-node-id="rd5VFIRdaYHlDLhfjB0S9Y"></div>
 
-      <div id="dCalcBox"></div>
+      <div id="dCalcBox" data-page-node-id="o4JfLc1lQOIJbOOAV643wj"></div>
 
-      <div class="subttl">分账户持仓</div>
-      <div class="panel">
-        <div class="scrollx"><table id="dHoldTable"></table></div>
+      <div class="subttl" data-page-node-id="O9GrBS2s0puCSSc7RPLhuk">分账户持仓</div>
+      <div class="panel" data-page-node-id="xmwuzYeL5UwaOY2n2LoO6a">
+        <div class="scrollx" data-page-node-id="RjD9zQCeOurNxO4abuGw5r"><table id="dHoldTable" data-page-node-id="HGGIhDDilGA93ivHukZwxV"></table></div>
       </div>
 
-      <div class="subttl">交易流水</div>
-      <div class="filters">
-        <div class="fg"><label>账户</label>
-          <select id="dAcct"><option value="">全部账户</option></select></div>
-        <div class="fg"><label>类型</label>
-          <select id="dOp"><option value="">全部类型</option></select></div>
-        <div class="fg"><label>起</label><input type="date" id="dStart"></div>
-        <div class="fg"><label>止</label><input type="date" id="dEnd"></div>
-        <button class="btn ml-auto" id="dReset">重置</button>
+      <div class="subttl" data-page-node-id="mPOdJ84PYsjkMisObCYplo">交易流水</div>
+      <div class="filters" data-page-node-id="3XgYqtH4St9H6uw6ijXStn">
+        <div class="fg" data-page-node-id="3efX6Vsjw0gGN5UPMV3phv"><label data-page-node-id="7UKj1C5eiiRCqb92JawK25">账户</label>
+          <select id="dAcct" data-page-node-id="P1oqU1dzGjTDv6zHyiHTUA"><option value="" data-page-node-id="4SQcGH5tPvRxRZPppfjdeG">全部账户</option></select></div>
+        <div class="fg" data-page-node-id="AgCPqytxpFKBPgbD6aHC0c"><label data-page-node-id="uIDbAbdG8c653IwY9uhVW9">类型</label>
+          <select id="dOp" data-page-node-id="AAjo0qfwc2rWpAqnjEKp97"><option value="" data-page-node-id="yIWPgM0ZfADVE8W7jPs3GJ">全部类型</option></select></div>
+        <div class="fg" data-page-node-id="pPzlLJ4cUQQC6iEf1tOruh"><label data-page-node-id="eDhBhECmGwDl3ra1Pda01s">起</label><input type="date" id="dStart" data-page-node-id="02KP7JeoXrW1bcXmlNs1kB"></div>
+        <div class="fg" data-page-node-id="3xx1uT9YFY395l81c5sSQl"><label data-page-node-id="h4uAU2NzmkYjji3bgwBOYV">止</label><input type="date" id="dEnd" data-page-node-id="eBFzZixIQqcGz5hBBqrDVp"></div>
+        <button class="btn ml-auto" id="dReset" data-page-node-id="5cr1vQIng0SvzaRDuSbrox">重置</button>
       </div>
-      <div class="panel">
-        <div class="scrollx"><table id="dTrades"></table></div>
+      <div class="panel" data-page-node-id="B2F3H5id4HBDABPF2ANM28">
+        <div class="scrollx" data-page-node-id="tPjzCWtYs5GvFtwsdr4YYq"><table id="dTrades" data-page-node-id="oCkHR1P6cI1vLY4zy0ZDzW"></table></div>
       </div>
     </div>
   </div>
 
-  <div class="foot" id="footCost">
-    数据源：投资账本（TZZB）· 账本成本为摊薄成本；含息成本＝账本成本＋每股利息<br>
-    <b>计息口径</b>：东北与东北融视为同一账户（东北证券）合并计息，假设每只票均为融资买入，卖出与派息回款优先偿还该票欠款；税率统一 3.5%，按 360 天单利；账户间划转不计息<br>
-    <b>融资负债</b>：账户级口径，直接取 TZZB 推送的账户负债总额，不逐票分摊<br>
-    「卖出无税」＝该股卖出时无需补缴红利税的股数（未分红 ＋ 已满1年）<br>
+  <div class="foot" id="footCost" data-page-node-id="qRaNG3Zqb06Eqx044dPQG0">
+    数据源：投资账本（TZZB）· 账本成本为摊薄成本；含息成本＝账本成本＋每股利息<br data-page-node-id="wPrlJssjJq1mrdWa41qFfN">
+    <b data-page-node-id="txZpMnUMNOWjuh2GZUidWD">计息口径</b>：东北与东北融视为同一账户（东北证券）合并计息，假设每只票均为融资买入，卖出与派息回款优先偿还该票欠款；税率统一 3.5%，按 360 天单利；账户间划转不计息<br data-page-node-id="iXGquL1AjtVilQ14rhcJZ3">
+    <b data-page-node-id="yVDrkCchZHGClexU1P3nA7">融资负债</b>：账户级口径，直接取 TZZB 推送的账户负债总额，不逐票分摊<br data-page-node-id="pzUkbGy573DblyQqIwptl4">
+    「卖出无税」＝该股卖出时无需补缴红利税的股数（未分红 ＋ 已满1年）<br data-page-node-id="EGF09FRELcoza7jj6iuvyZ">
     涨红跌绿（A股惯例）· 仅供个人持仓查阅，不构成投资建议
   </div>
-  <div class="foot hidden" id="footDetail">
-    数据源：投资账本（TZZB）· 仅该标的的已成交流水（不含港股通与已清仓标的）· 买卖金额为成交金额，不含费用<br>
-    东北与东北融为同一资金池，合并显示为「东北证券」· 账户间划转记录已剔除<br>
-    含息成本＝账本成本＋该标的累计融资利息（统一 3.5%，按 360 天单利）· 「每股均价」＝成交金额 ÷ 数量<br>
-    <b>红利税</b>：持股满1年免税、1个月~1年10%、1个月内20%；按日期对齐，免税起始日为「买入满1年的次日」<br>
+  <div class="foot hidden" id="footDetail" data-page-node-id="r5BZjktGMDL8CnJkaIS9a8">
+    数据源：投资账本（TZZB）· 仅该标的的已成交流水（不含港股通与已清仓标的）· 买卖金额为成交金额，不含费用<br data-page-node-id="z363PPSwl32pYujsUI8H85">
+    东北与东北融为同一资金池，合并显示为「东北证券」· 账户间划转记录已剔除<br data-page-node-id="WKYeQf5rGv8N4u5dMP9J3j">
+    含息成本＝账本成本＋该标的累计融资利息（统一 3.5%，按 360 天单利）· 「每股均价」＝成交金额 ÷ 数量<br data-page-node-id="HBEcrPPYq4K6DykCdrB4YL">
+    <b data-page-node-id="PGpVRxysjBzGOlKxHYiDc3">红利税</b>：持股满1年免税、1个月~1年10%、1个月内20%；按日期对齐，免税起始日为「买入满1年的次日」<br data-page-node-id="bdQuAudxPjKig2zEqj4vjd">
     仅供个人持仓查阅，不构成投资建议
   </div>
 </div>

@@ -476,3 +476,67 @@ func doAuthReq(h http.HandlerFunc, method, target, tok, body string) *httptest.R
 	h(w, r)
 	return w
 }
+
+// TestVerifyTokenSendsOrigin 回归：云服务按 Origin 判定「token 是否属于本应用」，
+// 缺这个头会返回 401 invalid_grant，与 token 过期无法区分。
+func TestVerifyTokenSendsOrigin(t *testing.T) {
+	var gotOrigin string
+	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotOrigin = r.Header.Get("Origin")
+		if gotOrigin == "" {
+			// 缺 Origin 时真实云服务就是这样回的
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			w.Write([]byte(`{"error":"invalid_grant","error_description":"issued for another client"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		w.Write([]byte(`{"sub":"wb:u1","name":"zhangsan"}`))
+	})
+
+	id, denied := verifyWorkBuddyToken("tok-origin")
+	if gotOrigin == "" {
+		t.Fatal("请求必须带 Origin 头")
+	}
+	if denied {
+		t.Error("带 Origin 时不应判定为拒绝")
+	}
+	if id == nil || id.UID != "wb:u1" {
+		t.Fatalf("应识别出身份，得到 %+v", id)
+	}
+}
+
+// TestVerifyTokenOriginForbiddenIsUnavailable 回归：来源被拒（403）属于服务端
+// 配置问题，必须回 503 而不是 401，否则前端会把用户踢回登录页反复重登。
+func TestVerifyTokenOriginForbiddenIsUnavailable(t *testing.T) {
+	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(403)
+		w.Write([]byte(`{"message":"origin not allowed"}`))
+	})
+	id, denied := verifyWorkBuddyToken("tok-403")
+	if id != nil {
+		t.Error("403 时不应返回身份")
+	}
+	if denied {
+		t.Error("403 是配置问题，不应判定为 token 无效（否则前端会误清会话）")
+	}
+}
+
+// TestVerifyTokenBodyWithoutIDIsUnavailable 回归：200 但解析不出 id 时，
+// 应回 503 而非 401。
+func TestVerifyTokenBodyWithoutIDIsUnavailable(t *testing.T) {
+	stubIdServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		w.Write([]byte(`{"name":"no-id"}`))
+	})
+	id, denied := verifyWorkBuddyToken("tok-noid")
+	if id != nil {
+		t.Error("无 id 时不应返回身份")
+	}
+	if denied {
+		t.Error("解析失败是服务端问题，不应判定为 token 无效")
+	}
+}

@@ -34,7 +34,19 @@ const (
 var (
 	wbCloudEndpoint  = envOr("WB_CLOUD_ENDPOINT", "https://portfolio-ledger-19797.app.workbuddy.host")
 	wbPublishableKey = envOr("WB_CLOUD_KEY", "wbpk_0WknzpjA7isXICcAq93on4_39BSAQoYX1EVIh9JjjiItS2HI2HgSki8")
+	// wbCloudOrigin 是传给云端 identity 端点的 Origin。云服务要求它精确等于
+	// 应用发布域名，否则 403。留空则跟随 endpoint（两者通常一致）。
+	wbCloudOrigin = envOr("WB_CLOUD_ORIGIN", "")
 )
+
+// cloudOrigin 返回应当发送的 Origin，留空时跟随 endpoint。
+// 惰性求值而非 init 缓存：测试会替换 wbCloudEndpoint，缓存值会失真。
+func cloudOrigin() string {
+	if wbCloudOrigin != "" {
+		return wbCloudOrigin
+	}
+	return strings.TrimRight(wbCloudEndpoint, "/")
+}
 
 // wbIdentity 是云服务返回的已验证身份
 type wbIdentity struct {
@@ -79,6 +91,11 @@ func verifyWorkBuddyToken(token string) (*wbIdentity, bool) {
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("x-wb-webapp-access-key", wbPublishableKey)
+	// Origin 是必需的：云服务的 auth 端点按「来源是否属于本应用」校验，
+	// 缺这个头会返回 401 invalid_grant（提示 issued for another client），
+	// 与 token 过期长得一模一样，极易误判。且必须是精确的 https 源，
+	// http:// 或别的域名一律 403。
+	req.Header.Set("Origin", cloudOrigin())
 
 	cli := &http.Client{Timeout: 8 * time.Second}
 	resp, err := cli.Do(req)
@@ -96,6 +113,12 @@ func verifyWorkBuddyToken(token string) (*wbIdentity, bool) {
 		idCacheMu.Unlock()
 		return nil, true
 	}
+	if resp.StatusCode == http.StatusForbidden {
+		// 来源被拒：这是我们自己的配置问题，不是用户 token 坏了，
+		// 必须回 503 让前端重试而不是把人踢回登录页。
+		log.Printf("[auth] cloud_origin_rejected body=%.200s", string(body))
+		return nil, false
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, false
 	}
@@ -111,7 +134,31 @@ func verifyWorkBuddyToken(token string) (*wbIdentity, bool) {
 
 	var id wbIdentity
 	if err := json.Unmarshal(raw, &id); err != nil || id.UID == "" {
-		return nil, true
+		// 实际返回可能用 uid/_id/user_id 而非 sub，逐个兜底
+		var alt map[string]any
+		if json.Unmarshal(raw, &alt) == nil {
+			for _, k := range []string{"sub", "uid", "user_id", "_id", "id", "openid"} {
+				if v, ok := alt[k].(string); ok && v != "" {
+					id.UID = v
+					break
+				}
+			}
+			if id.Name == "" {
+				for _, k := range []string{"name", "nickName", "nickname", "user_name"} {
+					if v, ok := alt[k].(string); ok && v != "" {
+						id.Name = v
+						break
+					}
+				}
+			}
+			if id.UID == "" {
+				// 云服务返回 200 但没有可用 id：视为云端异常，回 503 比 401 安全
+				log.Printf("[auth] id_parse_failed keys=%v", mapKeys(alt))
+				return nil, false
+			}
+		} else {
+			return nil, true
+		}
 	}
 
 	idCacheMu.Lock()
@@ -383,4 +430,13 @@ func adminOnly(next http.HandlerFunc) http.HandlerFunc {
 // subtleCompare 常量时间比较，防时序攻击
 func subtleCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// mapKeys 取 map 的键名，用于诊断日志（不打印值，避免泄露个人信息）
+func mapKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
