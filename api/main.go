@@ -69,11 +69,12 @@ type authWriter struct {
 //  1. 默认「不发任何 CORS 头」——页面由本服务同源提供（/ 返回 app.html，接口走相对路径
 //     /api/v1/...），同源请求根本不需要 CORS。原先的 Allow-Origin:* 会让任意网页
 //     携带 token 读取全部持仓，等于把唯一一道防线交给 token 本身，风险过大。
-//  2. 确需跨源（如本地双开 file:// 页面）时，显式设置环境变量：
-//         WB_ALLOW_ORIGINS="https://a.com,null"
-//     只在 Origin 命中白名单时回显该 Origin，并附带 Vary: Origin 供缓存正确区分。
-//  3. 带 Authorization 头的跨源请求必须预检，故保留 OPTIONS 处理：仅对白名单内
-//     Origin 返回 204，其余直接 403，避免成为探测接口是否存在的通道。
+//  2. 页面现已通过沙箱网关同源访问 /api/，网关转发时剥掉 Origin，
+//     因此正常链路完全不产生 CORS 头。白名单仅作为紧急兜底保留：
+//         WB_ALLOW_ORIGINS="https://a.com"
+//     命中时回显该 Origin 并附 Vary: Origin。
+//  3. 带 Authorization 的跨源请求必须预检，故保留 OPTIONS：仅白名单内返回 204，
+//     其余 403，避免成为探测接口是否存在的通道。
 
 var allowOrigins = parseAllowOrigins(os.Getenv("WB_ALLOW_ORIGINS"))
 
