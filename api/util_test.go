@@ -84,6 +84,59 @@ func TestParseAllowOrigins(t *testing.T) {
 	}
 }
 
+func TestOriginAllowedWildcardSuffix(t *testing.T) {
+	old := allowOrigins
+	allowOrigins = parseAllowOrigins("https://a.com, https://*.workbuddy.link")
+	defer func() { allowOrigins = old }()
+
+	cases := []struct {
+		origin string
+		want   bool
+	}{
+		{"https://a.com", true},                        // 精确项
+		{"https://xxx.workbuddy.link", true},           // 一级子域
+		{"https://a-b.c.workbuddy.link", true},         // 多级子域
+		{"https://workbuddy.link", false},              // 裸域名不放行
+		{"http://xxx.workbuddy.link", false},           // 协议不符
+		{"https://evilworkbuddy.link", false},          // 后缀必须带点
+		{"https://xxx.workbuddy.link.evil.com", false}, // 后缀不匹配
+		{"https://.workbuddy.link", false},             // 星号片段为空
+		{"https://a/b.workbuddy.link", false},          // 片段含 /
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := originAllowed(c.origin); got != c.want {
+			t.Errorf("originAllowed(%q) = %v, want %v", c.origin, got, c.want)
+		}
+	}
+}
+
+func TestApplyCORSWildcardOrigin(t *testing.T) {
+	old := allowOrigins
+	allowOrigins = parseAllowOrigins("https://*.workbuddy.link")
+	defer func() { allowOrigins = old }()
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/api/v1/cost", nil)
+	r.Header.Set("Origin", "https://abc123.workbuddy.link")
+	if !applyCORS(w, r) {
+		t.Fatal("通配子域应放行")
+	}
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://abc123.workbuddy.link" {
+		t.Errorf("ACAO 应回显具体来源，得到 %q", got)
+	}
+
+	w2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest("GET", "/api/v1/cost", nil)
+	r2.Header.Set("Origin", "https://workbuddy.link")
+	if applyCORS(w2, r2) {
+		t.Error("裸域名不应放行")
+	}
+	if w2.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Error("未授权来源不应带 CORS 头")
+	}
+}
+
 func TestWriteJSONHelpers(t *testing.T) {
 	w := httptest.NewRecorder()
 	writeOK(w, map[string]any{"x": 1})

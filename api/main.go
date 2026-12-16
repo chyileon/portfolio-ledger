@@ -113,12 +113,15 @@ type authWriter struct {
 
 var allowOrigins = parseAllowOrigins(os.Getenv("WB_ALLOW_ORIGINS"))
 
-// warnAllowOrigins 启动时提示常见误配：写成 "*" 不会放行任何来源（按字面匹配），
-// 而是让所有跨源请求 403，容易被误判为"跨域坏了"。
+// warnAllowOrigins 启动时提示常见误配。
+// 注意区分两种星号写法：
+//   - 单独一个 "*"：按字面匹配，不会放行任何来源（本服务从不通配任意源，
+//     那等于把 token 校验之外的唯一一道防线拆掉），属误配，要告警。
+//   - "https://*.example.com"：受支持的后缀通配，只放行该域下的子域。
 func warnAllowOrigins() {
 	if _, ok := allowOrigins["*"]; ok {
-		log.Printf("[warn] WB_ALLOW_ORIGINS 含 \"*\"：本项目按字面匹配来源，星号不会通配。\n" +
-			"       所有跨源请求都会被拒绝；请改为具体来源，如 https://a.com,null")
+		log.Printf("[warn] WB_ALLOW_ORIGINS 含单独的 \"*\"：该写法按字面匹配，不会放行任何来源。\n" +
+			"       通配子域请写成 https://*.example.com；具体来源如 https://a.com")
 	}
 	if len(allowOrigins) > 0 {
 		keys := make([]string, 0, len(allowOrigins))
@@ -143,6 +146,34 @@ func parseAllowOrigins(v string) map[string]bool {
 	return m
 }
 
+// originAllowed 判断来源是否在白名单内。
+// 两条匹配规则：
+//   - 精确匹配（原行为）
+//   - 通配后缀：白名单项写成 "https://*.example.com" 时，放行该域名下的任意子域
+//     （published 静态站每次可能拿到不同子域，用后缀匹配免得每次改配置）。
+//     只允许「一级或多级子域」.+ 后缀，且必须是 https；裸域名需另写精确项。
+func originAllowed(origin string) bool {
+	if allowOrigins[origin] {
+		return true
+	}
+	for pat := range allowOrigins {
+		star := strings.Index(pat, "*")
+		if star < 0 {
+			continue
+		}
+		prefix, suffix := pat[:star], pat[star+1:]
+		if !strings.HasPrefix(origin, prefix) || !strings.HasSuffix(origin, suffix) {
+			continue
+		}
+		// 星号必须至少覆盖一个非空、且不含 / 的片段
+		mid := origin[len(prefix) : len(origin)-len(suffix)]
+		if mid != "" && !strings.ContainsAny(mid, "/") {
+			return true
+		}
+	}
+	return false
+}
+
 // applyCORS 按白名单决定是否回显 CORS 头；返回是否允许该来源
 func applyCORS(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
@@ -150,7 +181,7 @@ func applyCORS(w http.ResponseWriter, r *http.Request) bool {
 		// 同源 / 服务端调用：无需 CORS 头
 		return true
 	}
-	if !allowOrigins[origin] {
+	if !originAllowed(origin) {
 		return false
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
