@@ -1,7 +1,13 @@
 const TKEY = 'wb_cost_token';
-const API_COST   = '/api/v1/account-holdings';
-const API_TRADES = '/api/v1/trades';
-const API_TAX    = '/api/v1/tax-lots';
+// API 基址：默认空 = 同源相对路径（生产由 nginx 反代，行为不变）。
+// 把前端单独部署到别的域名时，在 app.html 的 <head> 里加
+//   <meta name="wb-api-base" content="https://your-backend.example">
+// 即可让所有请求打到远程后端；该域需在服务端 WB_ALLOW_ORIGINS 白名单内。
+const API_BASE = ((document.querySelector('meta[name="wb-api-base"]')||{}).content||'')
+  .trim().replace(/\/+$/,'');
+const API_COST   = API_BASE + '/api/v1/account-holdings';
+const API_TRADES = API_BASE + '/api/v1/trades';
+const API_TAX    = API_BASE + '/api/v1/tax-lots';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
